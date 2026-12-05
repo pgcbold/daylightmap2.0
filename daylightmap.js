@@ -293,7 +293,7 @@ this.svg.removeChild(this.svg.firstChild);
 }
 this.svg.setAttribute("width", this.MAP_WIDTH);
 this.svg.setAttribute("height", this.MAP_HEIGHT);
-this.svg.setAttribute("viewBox", 0 0 ${this.MAP_WIDTH} ${this.MAP_HEIGHT});
+this.svg.setAttribute("viewBox", `0 0 ${this.MAP_WIDTH} ${this.MAP_HEIGHT`});
 const defs = this.createSvgEl("defs");
 const bgGrad = this.createSvgEl("linearGradient", { id: "bgGradient", x1: "0%", y1: "0%", x2: "100%", y2: "0%" });
 bgGrad.appendChild(this.createSvgEl("stop", { offset: "0%", "stop-color": this.options.bgColorLeft }));
@@ -330,7 +330,7 @@ for (let i = 0; i < continents.length; i++) {
 const ring = continents[i];
 for (let j = 0; j < ring.length; j++) {
 const pt = this.coordToXY(ring[j][1], ring[j][0]);
-pathD += (j === 0 ? "M " : " L ") + ${pt.x.toFixed(1)},${pt.y.toFixed(1)};
+pathD += (j === 0 ? "M " : " L ") + `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
 }
 pathD += " Z ";
 }
