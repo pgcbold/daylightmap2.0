@@ -57,17 +57,16 @@ class DaylightMap {
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    // Reliable, CORS-enabled public URLs (no local JSON files required)
     this.WORLD_PATHS_URL = "https://jsdelivr.net";
-    this.CITIES_DATA_URL = "https://jsdelivr.net";
+    this.WORLD_PATHS_ALT = "https://unpkg.com";
 
     this.svg = svg;
     this.isAnimating = false;
-    this.cities = [];
+    this.cities = new Array();
     this.animInterval = null;
     this.currDate = date || new Date();
     this.worldData = null;
-    this.citiesData = [];
+    this.citiesData = new Array();
 
     this.lineFunction = d3.svg.line()
       .x((d) => d.x)
@@ -150,12 +149,12 @@ class DaylightMap {
   getAllSunPositionsAtLng(lng) {
     let lat = -90;
     let peak = 0;
-    let result = [];
+    let result = new Array();
     while (lat < 90) {
       const alt = SunCalc.getPosition(this.currDate, lat, lng).altitude;
       if (alt > peak) {
         peak = alt;
-        result = [peak, lat];
+        result = new Array(peak, lat);
       }
       lat += this.PRECISION_LNG;
     }
@@ -165,12 +164,12 @@ class DaylightMap {
   getSunLatLng() {
     let lng = -180;
     let peak = 0;
-    let result =;
+    let result = new Array(0, 0);
     while (lng < 180) {
       const alt = this.getAllSunPositionsAtLng(lng);
-      if (alt[0] > peak) {
+      if (alt.length > 0 && alt[0] > peak) {
         peak = alt[0];
-        result = [alt[1], lng];
+        result = new Array(alt[1], lng);
       }
       lng += this.PRECISION_LAT;
     }
@@ -179,7 +178,7 @@ class DaylightMap {
 
   getSunPosition() {
     const latLng = this.getSunLatLng();
-    return this.coordToXY([latLng.lat, latLng.lng]);
+    return this.coordToXY(new Array(latLng.lat, latLng.lng));
   }
 
   wrapLongitude(lng) {
@@ -242,10 +241,10 @@ class DaylightMap {
 
   getTerminatorPoints() {
     const northSun = this.isNorthSun();
-    const points = [];
+    const points = new Array();
     for (let lng = -180; lng <= 180; lng += this.PRECISION_LNG) {
       const lat = this.getSunriseSunsetLatitude(lng, northSun);
-      points.push(this.coordToXY([lat, lng]));
+      points.push(this.coordToXY(new Array(lat, lng)));
     }
     if (northSun) {
       points.push({ x: this.MAP_WIDTH, y: this.MAP_HEIGHT });
@@ -295,7 +294,7 @@ class DaylightMap {
   drawWorld(svgEl) {
     const projection = d3.geo.equirectangular()
       .scale(this.PROJECTION_SCALE)
-      .translate([this.MAP_WIDTH / 2, this.MAP_HEIGHT / 2])
+      .translate(new Array(this.MAP_WIDTH / 2, this.MAP_HEIGHT / 2))
       .precision(0.1);
 
     const path = d3.geo.path().projection(projection);
