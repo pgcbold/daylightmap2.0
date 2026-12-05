@@ -24,7 +24,6 @@ class DaylightMap {
       lightsColor: options.lightsColor || "#FFBEA0",
       lightsOpacity: options.lightsOpacity || 1,
       sunOpacity: options.sunOpacity || 0.4,
-      // Unified label options for 12 & 6 marks (12 AM, 6 AM, 12 PM, 6 PM)
       labelColor12And6: options.labelColor12And6 || "#ffffff",
       labelFontSize12And6: options.labelFontSize12And6 || "20px",
       labelFont12And6: options.labelFont12And6 || "sans-serif",
@@ -32,13 +31,11 @@ class DaylightMap {
       labelOffsetX12And6: options.labelOffsetX12And6 != null ? options.labelOffsetX12And6 : 6,
       labelOffsetY12And6: options.labelOffsetY12And6 != null ? options.labelOffsetY12And6 : 15,
       labelOpacity12And6: options.labelOpacity12And6 != null ? options.labelOpacity12And6 : 1,
-      // Background box options for 12 & 6 labels
       labelBoxColor12And6: options.labelBoxColor12And6 || "#000000",
       labelBoxOpacity12And6: options.labelBoxOpacity12And6 != null ? options.labelBoxOpacity12And6 : 0.6,
       labelBoxPaddingX12And6: options.labelBoxPaddingX12And6 != null ? options.labelBoxPaddingX12And6 : 6,
       labelBoxPaddingY12And6: options.labelBoxPaddingY12And6 != null ? options.labelBoxPaddingY12And6 : 3,
       labelBoxRadius12And6: options.labelBoxRadius12And6 != null ? options.labelBoxRadius12And6 : 5,
-      // Unified label options for 3 & 9 marks (3 AM, 9 AM, 3 PM, 9 PM)
       labelColor3And9: options.labelColor3And9 || "#ffffff",
       labelFontSize3And9: options.labelFontSize3And9 || "10px",
       labelFont3And9: options.labelFont3And9 || "sans-serif",
@@ -46,7 +43,6 @@ class DaylightMap {
       labelOffsetX3And9: options.labelOffsetX3And9 != null ? options.labelOffsetX3And9 : 5,
       labelOffsetY3And9: options.labelOffsetY3And9 != null ? options.labelOffsetY3And9 : 8,
       labelOpacity3And9: options.labelOpacity3And9 != null ? options.labelOpacity3And9 : 0.7,
-      // Background box options for 3 & 9 labels
       labelBoxColor3And9: options.labelBoxColor3And9 || "#000000",
       labelBoxOpacity3And9: options.labelBoxOpacity3And9 != null ? options.labelBoxOpacity3And9 : 0.5,
       labelBoxPaddingX3And9: options.labelBoxPaddingX3And9 != null ? options.labelBoxPaddingX3And9 : 4,
@@ -57,16 +53,14 @@ class DaylightMap {
     this.PRECISION_LAT = 1;
     this.PRECISION_LNG = 10;
 
-    // Use dynamic window dimensions with safe fallback
     this.MAP_WIDTH = window.innerWidth || document.documentElement.clientWidth || 1200;
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    // Load local JSON files from the repo first, with CDN fallback
-    this.WORLD_PATHS_URL = "./world.json";
-    this.WORLD_PATHS_FALLBACK = "https://unpkg.com/world-atlas@1.1.4/world/50m.json";
-    this.CITIES_DATA_URL = "./cities.json";
-    this.CITIES_DATA_FALLBACK = "https://s3-us-west-2.amazonaws.com/s.cdpn.io/215059/cities-200000.json";
+    this.WORLD_PATHS_LOCAL = "./world.json";
+    this.WORLD_PATHS_URL = "https://jsdelivr.net";
+    this.CITIES_DATA_LOCAL = "./cities.json";
+    this.CITIES_DATA_URL = "https://amazonaws.com";
 
     this.svg = svg;
     this.isAnimating = false;
@@ -74,14 +68,13 @@ class DaylightMap {
     this.animInterval = null;
     this.currDate = date || new Date();
     this.worldData = null;
-    this.citiesData = null;
+    this.citiesData = [];
 
     this.lineFunction = d3.svg.line()
       .x((d) => d.x)
       .y((d) => d.y)
       .interpolate("basis");
 
-    // Automatic resize listener to scale everything on the fly
     window.addEventListener("resize", () => {
       const w = window.innerWidth || document.documentElement.clientWidth;
       const h = window.innerHeight || document.documentElement.clientHeight;
@@ -101,7 +94,7 @@ class DaylightMap {
   }
 
   redrawForResize() {
-    if (!this.worldData || !this.citiesData) return;
+    if (!this.worldData) return;
     d3.select(this.svg).selectAll("*").remove();
     this.drawAll();
   }
@@ -194,7 +187,6 @@ class DaylightMap {
     return (((lng + 180) % 360) + 360) % 360 - 180;
   }
 
-  // Returns hour12 (1..12) and formatted label ("12 AM", "3 PM", etc.) relative to 12:00 solar noon
   getSolarHourInfo(offsetHours) {
     const hour24 = (((12 + offsetHours) % 24) + 24) % 24;
     const period = hour24 < 12 ? "AM" : "PM";
@@ -288,3 +280,23 @@ class DaylightMap {
       .attr("id", "sunGradient")
       .attr("cx", "50%")
       .attr("cy", "50%")
+      .attr("r", "50%");
+
+    sunGrad.append("stop")
+      .attr("offset", "0%")
+      .attr("stop-color", "#FFF2A6")
+      .attr("stop-opacity", this.options.sunOpacity);
+
+    sunGrad.append("stop")
+      .attr("offset", "100%")
+      .attr("stop-color", "#FFF2A6")
+      .attr("stop-opacity", 0);
+  }
+
+  drawWorld(svgEl) {
+    const projection = d3.geo.equirectangular()
+      .scale(this.PROJECTION_SCALE)
+      .translate([this.MAP_WIDTH / 2, this.MAP_HEIGHT / 2])
+      .precision(0.1);
+
+    const path = d3.geo.path().projection(projection);
