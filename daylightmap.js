@@ -1,17 +1,5 @@
 class DaylightMap {
   constructor(svg, date, options = {}) {
-    if (
-      !(
-        typeof SunCalc !== "undefined" &&
-        SunCalc !== null &&
-        typeof $ !== "undefined" &&
-        $ !== null &&
-        typeof d3 !== "undefined" &&
-        d3 !== null
-      )
-    ) {
-      throw new Error("Unmet dependency (requires d3.js, jQuery, SunCalc)");
-    }
     if (!svg) {
       throw new TypeError("DaylightMap must be instantiated with a valid SVG");
     }
@@ -58,20 +46,10 @@ class DaylightMap {
     this.updateScalars();
 
     this.WORLD_PATHS_URL = "https://jsdelivr.net";
-    this.WORLD_PATHS_ALT = "https://unpkg.com";
-
     this.svg = svg;
-    this.isAnimating = false;
-    this.cities = new Array();
-    this.animInterval = null;
     this.currDate = date || new Date();
     this.worldData = null;
-    this.citiesData = new Array();
-
-    this.lineFunction = d3.svg.line()
-      .x((d) => d.x)
-      .y((d) => d.y)
-      .interpolate("basis");
+    this.cities = this.getBuiltInCities();
 
     window.addEventListener("resize", () => {
       const w = window.innerWidth || document.documentElement.clientWidth;
@@ -80,7 +58,7 @@ class DaylightMap {
         this.MAP_WIDTH = w;
         this.MAP_HEIGHT = h;
         this.updateScalars();
-        this.redrawForResize();
+        this.drawAll();
       }
     });
   }
@@ -89,12 +67,6 @@ class DaylightMap {
     this.SCALAR_X = this.MAP_WIDTH / 360;
     this.SCALAR_Y = this.MAP_HEIGHT / 180;
     this.PROJECTION_SCALE = this.MAP_WIDTH / 6.25;
-  }
-
-  redrawForResize() {
-    if (!this.worldData) return;
-    d3.select(this.svg).selectAll("*").remove();
-    this.drawAll();
   }
 
   colorLuminance(hex, lum = 0) {
@@ -114,31 +86,40 @@ class DaylightMap {
     return rgb;
   }
 
-  isDaylight(obj) {
-    return obj.altitude > 0;
+  // Built-in solar position math fallback if SunCalc CDN is blocked
+  getSunAltitude(date, lat, lng) {
+    if (typeof SunCalc !== "undefined" && SunCalc !== null) {
+      return SunCalc.getPosition(date, lat, lng).altitude;
+    }
+    const rad = Math.PI / 180;
+    const dayMs = 86400000;
+    const J2000 = 2451545;
+    const d = date.valueOf() / dayMs - 0.5 + 2440588 - J2000;
+    const M = rad * (357.5291 + 0.98560028 * d);
+    const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M));
+    const L = M + C + 102.9372 * rad + Math.PI;
+    const dec = Math.asin(Math.sin(L) * Math.sin(23.4397 * rad));
+    const ra = Math.atan2(Math.sin(L) * Math.cos(23.4397 * rad), Math.cos(L));
+    const H = rad * (280.16 + 360.9856235 * d) + lng * rad - ra;
+    const phi = lat * rad;
+    return Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
+  }
+
+  isDaylight(lat, lng) {
+    return this.getSunAltitude(this.currDate, lat, lng) > 0;
   }
 
   isNorthSun() {
-    return this.isDaylight(SunCalc.getPosition(this.currDate, 90, 0));
+    return this.isDaylight(90, 0);
   }
 
   getSunriseSunsetLatitude(lng, northSun) {
-    let startLat;
-    let endLat;
-    let delta;
-    if (northSun) {
-      startLat = -90;
-      endLat = 90;
-      delta = this.PRECISION_LAT;
-    } else {
-      startLat = 90;
-      endLat = -90;
-      delta = -this.PRECISION_LAT;
-    }
-
+    const startLat = northSun ? -90 : 90;
+    const endLat = northSun ? 90 : -90;
+    const delta = northSun ? this.PRECISION_LAT : -this.PRECISION_LAT;
     let lat = startLat;
     while (lat !== endLat) {
-      if (this.isDaylight(SunCalc.getPosition(this.currDate, lat, lng))) {
+      if (this.isDaylight(lat, lng)) {
         return lat;
       }
       lat += delta;
@@ -146,39 +127,28 @@ class DaylightMap {
     return lat;
   }
 
-  getAllSunPositionsAtLng(lng) {
-    let lat = -90;
-    let peak = 0;
-    let result = new Array();
-    while (lat < 90) {
-      const alt = SunCalc.getPosition(this.currDate, lat, lng).altitude;
-      if (alt > peak) {
-        peak = alt;
-        result = new Array(peak, lat);
-      }
-      lat += this.PRECISION_LNG;
-    }
-    return result;
-  }
-
   getSunLatLng() {
-    let lng = -180;
-    let peak = 0;
-    let result = new Array(0, 0);
-    while (lng < 180) {
-      const alt = this.getAllSunPositionsAtLng(lng);
-      if (alt.length > 0 && alt[0] > peak) {
-        peak = alt[0];
-        result = new Array(alt[1], lng);
+    let bestLng = 0;
+    let bestLat = 0;
+    let peak = -Infinity;
+    for (let lng = -180; lng < 180; lng += 2) {
+      for (let lat = -90; lat <= 90; lat += 5) {
+        const alt = this.getSunAltitude(this.currDate, lat, lng);
+        if (alt > peak) {
+          peak = alt;
+          bestLat = lat;
+          bestLng = lng;
+        }
       }
-      lng += this.PRECISION_LAT;
     }
-    return { lat: result[0], lng: result[1] };
+    return { lat: bestLat, lng: bestLng };
   }
 
-  getSunPosition() {
-    const latLng = this.getSunLatLng();
-    return this.coordToXY(new Array(latLng.lat, latLng.lng));
+  coordToXY(lat, lng) {
+    return {
+      x: (lng + 180) * this.SCALAR_X,
+      y: this.MAP_HEIGHT - (lat + 90) * this.SCALAR_Y
+    };
   }
 
   wrapLongitude(lng) {
@@ -189,9 +159,7 @@ class DaylightMap {
     const hour24 = (((12 + offsetHours) % 24) + 24) % 24;
     const period = hour24 < 12 ? "AM" : "PM";
     let hour12 = hour24 % 12;
-    if (hour12 === 0) {
-      hour12 = 12;
-    }
+    if (hour12 === 0) hour12 = 12;
     return {
       hour12: hour12,
       isMajor: hour12 === 12 || hour12 === 6,
@@ -215,86 +183,58 @@ class DaylightMap {
         boxPadY: this.options.labelBoxPaddingY12And6,
         boxRadius: this.options.labelBoxRadius12And6
       };
-    } else {
-      return {
-        color: this.options.labelColor3And9,
-        fontSize: this.options.labelFontSize3And9,
-        fontFamily: this.options.labelFont3And9,
-        fontWeight: this.options.labelBold3And9 ? "bold" : "normal",
-        offsetX: this.options.labelOffsetX3And9,
-        offsetY: this.options.labelOffsetY3And9,
-        opacity: this.options.labelOpacity3And9,
-        boxColor: this.options.labelBoxColor3And9,
-        boxOpacity: this.options.labelBoxOpacity3And9,
-        boxPadX: this.options.labelBoxPaddingX3And9,
-        boxPadY: this.options.labelBoxPaddingY3And9,
-        boxRadius: this.options.labelBoxRadius3And9
-      };
     }
+    return {
+      color: this.options.labelColor3And9,
+      fontSize: this.options.labelFontSize3And9,
+      fontFamily: this.options.labelFont3And9,
+      fontWeight: this.options.labelBold3And9 ? "bold" : "normal",
+      offsetX: this.options.labelOffsetX3And9,
+      offsetY: this.options.labelOffsetY3And9,
+      opacity: this.options.labelOpacity3And9,
+      boxColor: this.options.labelBoxColor3And9,
+      boxOpacity: this.options.labelBoxOpacity3And9,
+      boxPadX: this.options.labelBoxPaddingX3And9,
+      boxPadY: this.options.labelBoxPaddingY3And9,
+      boxRadius: this.options.labelBoxRadius3And9
+    };
   }
 
-  coordToXY(coord) {
-    const x = (coord[1] + 180) * this.SCALAR_X;
-    const y = this.MAP_HEIGHT - (coord[0] + 90) * this.SCALAR_Y;
-    return { x: x, y: y };
-  }
-
-  getTerminatorPoints() {
+  buildTerminatorPath() {
     const northSun = this.isNorthSun();
-    const points = new Array();
-    for (let lng = -180; lng <= 180; lng += this.PRECISION_LNG) {
+    let d = "";
+    for (let lng = -180; lng <= 180; lng += 5) {
       const lat = this.getSunriseSunsetLatitude(lng, northSun);
-      points.push(this.coordToXY(new Array(lat, lng)));
+      const pt = this.coordToXY(lat, lng);
+      d += (lng === -180 ? "M " : " L ") + `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
     }
     if (northSun) {
-      points.push({ x: this.MAP_WIDTH, y: this.MAP_HEIGHT });
-      points.push({ x: 0, y: this.MAP_HEIGHT });
+      d += ` L ${this.MAP_WIDTH},${this.MAP_HEIGHT} L 0,${this.MAP_HEIGHT} Z`;
     } else {
-      points.push({ x: this.MAP_WIDTH, y: 0 });
-      points.push({ x: 0, y: 0 });
+      d += ` L ${this.MAP_WIDTH},0 L 0,0 Z`;
     }
-    return points;
+    return d;
   }
 
-  drawDefs(svgEl) {
-    const defs = svgEl.append("defs");
-
-    const bgGrad = defs.append("linearGradient")
-      .attr("id", "bgGradient")
-      .attr("x1", "0%")
-      .attr("y1", "0%")
-      .attr("x2", "100%")
-      .attr("y2", "0%");
-
-    bgGrad.append("stop")
-      .attr("offset", "0%")
-      .attr("stop-color", this.options.bgColorLeft);
-
-    bgGrad.append("stop")
-      .attr("offset", "100%")
-      .attr("stop-color", this.options.bgColorRight);
-
-    const sunGrad = defs.append("radialGradient")
-      .attr("id", "sunGradient")
-      .attr("cx", "50%")
-      .attr("cy", "50%")
-      .attr("r", "50%");
-
-    sunGrad.append("stop")
-      .attr("offset", "0%")
-      .attr("stop-color", "#FFF2A6")
-      .attr("stop-opacity", this.options.sunOpacity);
-
-    sunGrad.append("stop")
-      .attr("offset", "100%")
-      .attr("stop-color", "#FFF2A6")
-      .attr("stop-opacity", 0);
+  createSvgEl(tag, attrs = {}) {
+    const el = document.createElementNS("http://w3.org", tag);
+    for (const key in attrs) {
+      el.setAttribute(key, attrs[key]);
+    }
+    return el;
   }
 
-  drawWorld(svgEl) {
-    const projection = d3.geo.equirectangular()
-      .scale(this.PROJECTION_SCALE)
-      .translate(new Array(this.MAP_WIDTH / 2, this.MAP_HEIGHT / 2))
-      .precision(0.1);
-
-    const path = d3.geo.path().projection(projection);
+  // Built-in simplified world continents so map draws even if all CDNs fail
+  getFallbackContinents() {
+    return new Array(
+      // North America
+      new Array(new Array(-168,66),new Array(-140,70),new Array(-95,72),new Array(-60,60),new Array(-55,47),new Array(-75,35),new Array(-81,25),new Array(-97,26),new Array(-90,16),new Array(-78,8),new Array(-87,13),new Array(-105,20),new Array(-117,32),new Array(-124,48),new Array(-138,59),new Array(-165,60)),
+      // Greenland
+      new Array(new Array(-55,60),new Array(-43,60),new Array(-20,70),new Array(-22,82),new Array(-58,82),new Array(-55,68)),
+      // South America
+      new Array(new Array(-78,9),new Array(-62,10),new Array(-35,-6),new Array(-39,-18),new Array(-48,-28),new Array(-58,-38),new Array(-68,-54),new Array(-75,-52),new Array(-71,-30),new Array(-81,-5),new Array(-78,9)),
+      // Europe
+      new Array(new Array(-9,36),new Array(3,43),new Array(-4,48),new Array(8,54),new Array(10,58),new Array(5,61),new Array(25,71),new Array(40,67),new Array(60,68),new Array(60,50),new Array(40,45),new Array(28,41),new Array(23,37),new Array(15,38),new Array(12,44),new Array(3,43),new Array(-9,36)),
+      // UK & Ireland
+      new Array(new Array(-6,50),new Array(1,51),new Array(-2,58),new Array(-6,57)),
+      // Africa
