@@ -57,10 +57,9 @@ class DaylightMap {
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    this.WORLD_PATHS_LOCAL = "./world.json";
+    // Reliable, CORS-enabled public URLs (no local JSON files required)
     this.WORLD_PATHS_URL = "https://jsdelivr.net";
-    this.CITIES_DATA_LOCAL = "./cities.json";
-    this.CITIES_DATA_URL = "https://amazonaws.com";
+    this.CITIES_DATA_URL = "https://jsdelivr.net";
 
     this.svg = svg;
     this.isAnimating = false;
