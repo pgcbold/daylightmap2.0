@@ -1,6 +1,8 @@
 class DaylightMap {
-  constructor(svg, date, options) {
-    options = options || {};
+  constructor(svg, date, options = {}) {
+    if (!(typeof SunCalc !== "undefined" && SunCalc !== null && typeof $ !== "undefined" && $ !== null && typeof d3 !== "undefined" && d3 !== null)) {
+      throw new Error("Unmet dependency (requires d3.js, jQuery, SunCalc)");
+    }
     if (!svg) {
       throw new TypeError("DaylightMap must be instantiated with a valid SVG");
     }
@@ -13,6 +15,7 @@ class DaylightMap {
       lightsColor: options.lightsColor || "#FFBEA0",
       lightsOpacity: options.lightsOpacity || 1,
       sunOpacity: options.sunOpacity || 0.4,
+      // Unified label options for 12 & 6 marks (12 AM, 6 AM, 12 PM, 6 PM)
       labelColor12And6: options.labelColor12And6 || "#ffffff",
       labelFontSize12And6: options.labelFontSize12And6 || "20px",
       labelFont12And6: options.labelFont12And6 || "sans-serif",
@@ -20,11 +23,13 @@ class DaylightMap {
       labelOffsetX12And6: options.labelOffsetX12And6 != null ? options.labelOffsetX12And6 : 6,
       labelOffsetY12And6: options.labelOffsetY12And6 != null ? options.labelOffsetY12And6 : 15,
       labelOpacity12And6: options.labelOpacity12And6 != null ? options.labelOpacity12And6 : 1,
+      // Background box options for 12 & 6 labels
       labelBoxColor12And6: options.labelBoxColor12And6 || "#000000",
       labelBoxOpacity12And6: options.labelBoxOpacity12And6 != null ? options.labelBoxOpacity12And6 : 0.6,
       labelBoxPaddingX12And6: options.labelBoxPaddingX12And6 != null ? options.labelBoxPaddingX12And6 : 6,
       labelBoxPaddingY12And6: options.labelBoxPaddingY12And6 != null ? options.labelBoxPaddingY12And6 : 3,
       labelBoxRadius12And6: options.labelBoxRadius12And6 != null ? options.labelBoxRadius12And6 : 5,
+      // Unified label options for 3 & 9 marks (3 AM, 9 AM, 3 PM, 9 PM)
       labelColor3And9: options.labelColor3And9 || "#ffffff",
       labelFontSize3And9: options.labelFontSize3And9 || "10px",
       labelFont3And9: options.labelFont3And9 || "sans-serif",
@@ -32,6 +37,7 @@ class DaylightMap {
       labelOffsetX3And9: options.labelOffsetX3And9 != null ? options.labelOffsetX3And9 : 5,
       labelOffsetY3And9: options.labelOffsetY3And9 != null ? options.labelOffsetY3And9 : 8,
       labelOpacity3And9: options.labelOpacity3And9 != null ? options.labelOpacity3And9 : 0.7,
+      // Background box options for 3 & 9 labels
       labelBoxColor3And9: options.labelBoxColor3And9 || "#000000",
       labelBoxOpacity3And9: options.labelBoxOpacity3And9 != null ? options.labelBoxOpacity3And9 : 0.5,
       labelBoxPaddingX3And9: options.labelBoxPaddingX3And9 != null ? options.labelBoxPaddingX3And9 : 4,
@@ -42,27 +48,33 @@ class DaylightMap {
     this.PRECISION_LAT = 1;
     this.PRECISION_LNG = 10;
 
-    this.MAP_WIDTH = window.innerWidth || document.documentElement.clientWidth || 1200;
-    this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
+    // Use dynamic window dimensions to match any screen aspect ratio
+    this.MAP_WIDTH = window.innerWidth;
+    this.MAP_HEIGHT = window.innerHeight;
     this.updateScalars();
 
-    this.WORLD_PATHS_URL = "https://" + "cdn.jsdelivr.net/npm/world-atlas@1.1.4/world/50m.json";
-    this.SVG_NS = "http://" + "www.w3.org/2000/svg";
+    this.WORLD_PATHS_URL = "https://unpkg.com/world-atlas@1.1.4/world/50m.json";
+    this.CITIES_DATA_URL = "https://s3-us-west-2.amazonaws.com/s.cdpn.io/215059/cities-200000.json";
+
     this.svg = svg;
+    this.isAnimating = false;
+    this.cities = [];
+    this.animInterval = null;
     this.currDate = date || new Date();
     this.worldData = null;
-    this.cities = this.getBuiltInCities();
+    this.citiesData = null;
 
-    var self = this;
-    window.addEventListener("resize", function () {
-      var w = window.innerWidth || document.documentElement.clientWidth;
-      var h = window.innerHeight || document.documentElement.clientHeight;
-      if (w > 0 && h > 0) {
-        self.MAP_WIDTH = w;
-        self.MAP_HEIGHT = h;
-        self.updateScalars();
-        self.drawAll();
-      }
+    this.lineFunction = d3.svg.line()
+      .x((d) => d.x)
+      .y((d) => d.y)
+      .interpolate("basis");
+
+    // Automatic resize listener to scale everything on the fly
+    window.addEventListener("resize", () => {
+      this.MAP_WIDTH = window.innerWidth;
+      this.MAP_HEIGHT = window.innerHeight;
+      this.updateScalars();
+      this.redrawForResize();
     });
   }
 
@@ -72,11 +84,15 @@ class DaylightMap {
     this.PROJECTION_SCALE = this.MAP_WIDTH / 6.25;
   }
 
-  colorLuminance(hex, lum) {
-    lum = lum || 0;
-    var c = null;
-    var i = 0;
-    var rgb = "#";
+  redrawForResize() {
+    d3.select(this.svg).selectAll("*").remove();
+    this.drawAll();
+  }
+
+  colorLuminance(hex, lum = 0) {
+    let c = null;
+    let i = 0;
+    let rgb = "#";
     hex = String(hex).replace(/[^0-9a-f]/gi, "");
     if (hex.length < 6) {
       hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
@@ -90,39 +106,31 @@ class DaylightMap {
     return rgb;
   }
 
-  getSunAltitude(date, lat, lng) {
-    if (typeof SunCalc !== "undefined" && SunCalc !== null) {
-      return SunCalc.getPosition(date, lat, lng).altitude;
-    }
-    var rad = Math.PI / 180;
-    var dayMs = 86400000;
-    var J2000 = 2451545;
-    var d = date.valueOf() / dayMs - 0.5 + 2440588 - J2000;
-    var M = rad * (357.5291 + 0.98560028 * d);
-    var C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M));
-    var L = M + C + 102.9372 * rad + Math.PI;
-    var dec = Math.asin(Math.sin(L) * Math.sin(23.4397 * rad));
-    var ra = Math.atan2(Math.sin(L) * Math.cos(23.4397 * rad), Math.cos(L));
-    var H = rad * (280.16 + 360.9856235 * d) + lng * rad - ra;
-    var phi = lat * rad;
-    return Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
-  }
-
-  isDaylight(lat, lng) {
-    return this.getSunAltitude(this.currDate, lat, lng) > 0;
+  isDaylight(obj) {
+    return obj.altitude > 0;
   }
 
   isNorthSun() {
-    return this.isDaylight(90, 0);
+    return this.isDaylight(SunCalc.getPosition(this.currDate, 90, 0));
   }
 
   getSunriseSunsetLatitude(lng, northSun) {
-    var startLat = northSun ? -90 : 90;
-    var endLat = northSun ? 90 : -90;
-    var delta = northSun ? this.PRECISION_LAT : -this.PRECISION_LAT;
-    var lat = startLat;
+    let startLat;
+    let endLat;
+    let delta;
+    if (northSun) {
+      startLat = -90;
+      endLat = 90;
+      delta = this.PRECISION_LAT;
+    } else {
+      startLat = 90;
+      endLat = -90;
+      delta = -this.PRECISION_LAT;
+    }
+
+    let lat = startLat;
     while (lat !== endLat) {
-      if (this.isDaylight(lat, lng)) {
+      if (this.isDaylight(SunCalc.getPosition(this.currDate, lat, lng))) {
         return lat;
       }
       lat += delta;
@@ -130,43 +138,58 @@ class DaylightMap {
     return lat;
   }
 
-  getSunLatLng() {
-    var bestLng = 0;
-    var bestLat = 0;
-    var peak = -Infinity;
-    for (var lng = -180; lng < 180; lng += 2) {
-      for (var lat = -90; lat <= 90; lat += 5) {
-        var alt = this.getSunAltitude(this.currDate, lat, lng);
-        if (alt > peak) {
-          peak = alt;
-          bestLat = lat;
-          bestLng = lng;
-        }
+  getAllSunPositionsAtLng(lng) {
+    let lat = -90;
+    let peak = 0;
+    let result = [];
+    while (lat < 90) {
+      const alt = SunCalc.getPosition(this.currDate, lat, lng).altitude;
+      if (alt > peak) {
+        peak = alt;
+        result = [peak, lat];
       }
+      lat += this.PRECISION_LNG;
     }
-    return { lat: bestLat, lng: bestLng };
+    return result;
   }
 
-  coordToXY(lat, lng) {
-    return {
-      x: (lng + 180) * this.SCALAR_X,
-      y: this.MAP_HEIGHT - (lat + 90) * this.SCALAR_Y
-    };
+  getSunLatLng() {
+    let lng = -180;
+    let peak = 0;
+    let result = [0, 0];
+    while (lng < 180) {
+      const alt = this.getAllSunPositionsAtLng(lng);
+      if (alt[0] > peak) {
+        peak = alt[0];
+        result = [alt[1], lng];
+      }
+      lng += this.PRECISION_LAT;
+    }
+    return { lat: result[0], lng: result[1] };
+  }
+
+  getSunPosition() {
+    const latLng = this.getSunLatLng();
+    return this.coordToXY([latLng.lat, latLng.lng]);
   }
 
   wrapLongitude(lng) {
-    return (((lng + 180) % 360) + 360) % 360 - 180;
+    const wrapped = (((lng + 180) % 360) + 360) % 360 - 180;
+    return wrapped;
   }
 
+  // Returns hour12 (1..12) and formatted label ("12 AM", "3 PM", etc.) relative to 12:00 solar noon
   getSolarHourInfo(offsetHours) {
-    var hour24 = (((12 + offsetHours) % 24) + 24) % 24;
-    var period = hour24 < 12 ? "AM" : "PM";
-    var hour12 = hour24 % 12;
-    if (hour12 === 0) hour12 = 12;
+    const hour24 = (((12 + offsetHours) % 24) + 24) % 24;
+    const period = hour24 < 12 ? "AM" : "PM";
+    let hour12 = hour24 % 12;
+    if (hour12 === 0) {
+      hour12 = 12;
+    }
     return {
       hour12: hour12,
       isMajor: hour12 === 12 || hour12 === 6,
-      label: hour12 + " " + period
+      label: `${hour12} ${period}`
     };
   }
 
@@ -186,279 +209,716 @@ class DaylightMap {
         boxPadY: this.options.labelBoxPaddingY12And6,
         boxRadius: this.options.labelBoxRadius12And6
       };
-    }
-    return {
-      color: this.options.labelColor3And9,
-      fontSize: this.options.labelFontSize3And9,
-      fontFamily: this.options.labelFont3And9,
-      fontWeight: this.options.labelBold3And9 ? "bold" : "normal",
-      offsetX: this.options.labelOffsetX3And9,
-      offsetY: this.options.labelOffsetY3And9,
-      opacity: this.options.labelOpacity3And9,
-      boxColor: this.options.labelBoxColor3And9,
-      boxOpacity: this.options.labelBoxOpacity3And9,
-      boxPadX: this.options.labelBoxPaddingX3And9,
-      boxPadY: this.options.labelBoxPaddingY3And9,
-      boxRadius: this.options.labelBoxRadius3And9
-    };
-  }
-
-  buildTerminatorPath() {
-    var northSun = this.isNorthSun();
-    var d = "";
-    for (var lng = -180; lng <= 180; lng += 5) {
-      var lat = this.getSunriseSunsetLatitude(lng, northSun);
-      var pt = this.coordToXY(lat, lng);
-      d += (lng === -180 ? "M " : " L ") + pt.x.toFixed(1) + "," + pt.y.toFixed(1);
-    }
-    if (northSun) {
-      d += " L " + this.MAP_WIDTH + "," + this.MAP_HEIGHT + " L 0," + this.MAP_HEIGHT + " Z";
     } else {
-      d += " L " + this.MAP_WIDTH + ",0 L 0,0 Z";
+      return {
+        color: this.options.labelColor3And9,
+        fontSize: this.options.labelFontSize3And9,
+        fontFamily: this.options.labelFont3And9,
+        fontWeight: this.options.labelBold3And9 ? "bold" : "normal",
+        offsetX: this.options.labelOffsetX3And9,
+        offsetY: this.options.labelOffsetY3And9,
+        opacity: this.options.labelOpacity3And9,
+        boxColor: this.options.labelBoxColor3And9,
+        boxOpacity: this.options.labelBoxOpacity3And9,
+        boxPadX: this.options.labelBoxPaddingX3And9,
+        boxPadY: this.options.labelBoxPaddingY3And9,
+        boxRadius: this.options.labelBoxRadius3And9
+      };
     }
-    return d;
   }
 
-  createSvgEl(tag, attrs) {
-    attrs = attrs || {};
-    var el = document.createElementNS(this.SVG_NS, tag);
-    for (var key in attrs) {
-      if (Object.prototype.hasOwnProperty.call(attrs, key)) {
-        el.setAttribute(key, attrs[key]);
+  getLabelPosition(mark) {
+    const style = this.getLabelGroupStyle(mark.isMajor);
+    return { x: mark.x + style.offsetX, y: mark.midY + style.offsetY };
+  }
+
+  getLabelBoxRect(labelEl, pos, isMajor) {
+    const style = this.getLabelGroupStyle(isMajor);
+    let bbox = { width: 0, height: 0 };
+    try {
+      const node = labelEl && typeof labelEl.node === "function" ? labelEl.node() : labelEl;
+      if (node && typeof node.getBBox === "function") {
+        bbox = node.getBBox();
       }
+    } catch (e) {
+      // Fallback if getBBox fails on unrendered element
     }
-    return el;
+    const fontPx = parseFloat(style.fontSize) || (isMajor ? 20 : 10);
+    const textWidth = bbox.width > 0 ? bbox.width : fontPx * 2.8;
+    const textHeight = bbox.height > 0 ? bbox.height : fontPx * 1.15;
+    const width = textWidth + style.boxPadX * 2;
+    const height = textHeight + style.boxPadY * 2;
+    const x = pos.x - style.boxPadX;
+    const y = pos.y - textHeight * 0.5 - style.boxPadY;
+    return { x: x, y: y, width: width, height: height };
   }
 
-  getFallbackContinents() {
-    return new Array(
-      new Array(new Array(-168,66),new Array(-140,70),new Array(-95,72),new Array(-60,60),new Array(-55,47),new Array(-75,35),new Array(-81,25),new Array(-97,26),new Array(-90,16),new Array(-78,8),new Array(-87,13),new Array(-105,20),new Array(-117,32),new Array(-124,48),new Array(-138,59),new Array(-165,60)),
-      new Array(new Array(-55,60),new Array(-43,60),new Array(-20,70),new Array(-22,82),new Array(-58,82),new Array(-55,68)),
-      new Array(new Array(-78,9),new Array(-62,10),new Array(-35,-6),new Array(-39,-18),new Array(-48,-28),new Array(-58,-38),new Array(-68,-54),new Array(-75,-52),new Array(-71,-30),new Array(-81,-5),new Array(-78,9)),
-      new Array(new Array(-9,36),new Array(3,43),new Array(-4,48),new Array(8,54),new Array(10,58),new Array(5,61),new Array(25,71),new Array(40,67),new Array(60,68),new Array(60,50),new Array(40,45),new Array(28,41),new Array(23,37),new Array(15,38),new Array(12,44),new Array(3,43),new Array(-9,36)),
-      new Array(new Array(-6,50),new Array(1,51),new Array(-2,58),new Array(-6,57)),
-      new Array(new Array(-17,15),new Array(-6,35),new Array(10,37),new Array(32,31),new Array(43,12),new Array(51,12),new Array(40,-10),new Array(35,-25),new Array(20,-35),new Array(15,-28),new Array(12,-6),new Array(9,4),new Array(-8,5),new Array(-17,15)),
-new Array(new Array(44,-25),new Array(47,-25),new Array(50,-13),new Array(47,-15)),
-new Array(new Array(28,41),new Array(40,45),new Array(60,50),new Array(60,68),new Array(105,76),new Array(140,73),new Array(178,66),new Array(160,55),new Array(140,52),new Array(130,42),new Array(122,38),new Array(121,25),new Array(108,21),new Array(109,12),new Array(103,2),new Array(98,16),new Array(90,22),new Array(80,8),new Array(72,20),new Array(62,25),new Array(48,30),new Array(58,22),new Array(44,13),new Array(35,32),new Array(28,41)),
-new Array(new Array(130,31),new Array(140,36),new Array(145,44),new Array(140,42),new Array(135,34)),
-new Array(new Array(96,5),new Array(105,-6),new Array(118,-8),new Array(117,6),new Array(109,1)),
-new Array(new Array(131,-2),new Array(148,-6),new Array(148,-10),new Array(135,-8)),
-new Array(new Array(114,-22),new Array(130,-12),new Array(142,-11),new Array(153,-28),new Array(148,-38),new Array(136,-35),new Array(128,-32),new Array(115,-34),new Array(114,-22)),
-new Array(new Array(167,-46),new Array(174,-41),new Array(178,-37),new Array(173,-35),new Array(171,-43)),
-new Array(new Array(-180,-75),new Array(-120,-73),new Array(-60,-65),new Array(0,-70),new Array(60,-68),new Array(120,-67),new Array(180,-75),new Array(180,-90),new Array(-180,-90))
-);
+  applyLabelBoxStyle(boxSelection, isMajor) {
+    const style = this.getLabelGroupStyle(isMajor);
+    boxSelection
+      .attr("fill", style.boxColor)
+      .attr("fill-opacity", style.boxOpacity)
+      .attr("rx", style.boxRadius)
+      .attr("ry", style.boxRadius)
+      .attr("pointer-events", "none");
+  }
+
+  getAllSunriseSunsetCoords(northSun) {
+    let lng = -180;
+    const coords = [];
+    while (lng < 180) {
+      coords.push([this.getSunriseSunsetLatitude(lng, northSun), lng]);
+      lng += this.PRECISION_LNG;
+    }
+
+    coords.push([this.getSunriseSunsetLatitude(180, northSun), 180]);
+    return coords;
+  }
+
+  coordToXY(coord) {
+    const x = (coord[1] + 180) * this.SCALAR_X;
+    const y = this.MAP_HEIGHT - (coord[0] + 90) * this.SCALAR_Y;
+    return { x: x, y: y };
+  }
+
+  getCityOpacity(coord) {
+    if (SunCalc.getPosition(this.currDate, coord[0], coord[1]).altitude > 0) {
+      return 0;
+    }
+    return 1;
+  }
+
+  getCityRadius(population) {
+    if (population < 100000) {
+      return 0.2;
+    } else if (population < 500000) {
+      return 0.4;
+    } else if (population < 1000000) {
+      return 0.6;
+    } else if (population < 5000000) {
+      return 0.8;
+    } else if (population < 10000000) {
+      return 1;
+    } else {
+      return 1.2;
+    }
+  }
+
+  getPath(northSun) {
+    const path = [];
+    const coords = this.getAllSunriseSunsetCoords(northSun);
+    coords.forEach((val) => {
+      path.push(this.coordToXY(val));
+    });
+    return path;
+  }
+
+  getPathString(northSun) {
+    const yStart = !northSun ? 0 : this.MAP_HEIGHT;
+    let pathStr = `M 0 ${yStart}`;
+    const path = this.getPath(northSun);
+    pathStr += this.lineFunction(path);
+
+    pathStr += ` L ${this.MAP_WIDTH}, ${yStart} `;
+    pathStr += ` L 0, ${yStart} `;
+    return pathStr;
+  }
+
+  createDefs() {
+    d3.select(this.svg)
+      .append("defs")
+      .append("linearGradient")
+      .attr("id", "gradient")
+      .attr("x1", "0%")
+      .attr("y1", "0%")
+      .attr("x2", "100%")
+      .attr("y2", "0%");
+
+    d3.select("#gradient")
+      .append("stop")
+      .attr("offset", "0%")
+      .attr("stop-color", this.options.bgColorLeft);
+
+    d3.select("#gradient")
+      .append("stop")
+      .attr("offset", "100%")
+      .attr("stop-color", this.options.bgColorRight);
+
+    d3.select(this.svg)
+      .select("defs")
+      .append("linearGradient")
+      .attr("id", "landGradient")
+      .attr("x1", "0%")
+      .attr("y1", "0%")
+      .attr("x2", "100%")
+      .attr("y2", "0%");
+
+    d3.select("#landGradient")
+      .append("stop")
+      .attr("offset", "0%")
+      .attr("stop-color", this.colorLuminance(this.options.bgColorLeft, -0.5));
+
+    d3.select("#landGradient")
+      .append("stop")
+      .attr("offset", "100%")
+      .attr("stop-color", this.colorLuminance(this.options.bgColorRight, -0.5));
+
+    d3.select(this.svg)
+      .select("defs")
+      .append("radialGradient")
+      .attr("id", "radialGradient");
+
+    // Smooth multi-stop falloff to eliminate the harsh outer ring edge
+    const stops = [
+      { offset: "0%", opacity: this.options.sunOpacity },
+      { offset: "40%", opacity: this.options.sunOpacity * 0.6 },
+      { offset: "60%", opacity: this.options.sunOpacity * 0.3 },
+      { offset: "80%", opacity: this.options.sunOpacity * 0.08 },
+      { offset: "100%", opacity: 0 }
+    ];
+
+    stops.forEach((s) => {
+      d3.select("#radialGradient")
+        .append("stop")
+        .attr("offset", s.offset)
+        .attr("stop-opacity", s.opacity)
+        .attr("stop-color", "rgb(255, 255, 150)");
+    });
+  }
+
+  drawSVG() {
+    d3.select(this.svg)
+      .attr("width", this.MAP_WIDTH)
+      .attr("height", this.MAP_HEIGHT)
+      .attr("viewBox", `0 0 ${this.MAP_WIDTH} ${this.MAP_HEIGHT}`)
+      .append("rect")
+      .attr("width", this.MAP_WIDTH)
+      .attr("height", this.MAP_HEIGHT)
+      .attr("fill", "url(#gradient)");
+  }
+
+  drawSun() {
+    const xy = this.getSunPosition();
+    const wrapX = xy.x < 200 ? xy.x + this.MAP_WIDTH : (xy.x > this.MAP_WIDTH - 200 ? xy.x - this.MAP_WIDTH : -9999);
+    const wrapOpacity = wrapX === -9999 ? 0 : 1;
+
+    // Primary sun
+    d3.select(this.svg)
+      .append("circle")
+      .attr("cx", xy.x)
+      .attr("cy", xy.y)
+      .attr("id", "sun")
+      .attr("r", 200)
+      .attr("opacity", 1)
+      .attr("fill", "url(#radialGradient)");
+
+    // Wrapped clone sun for edge-crossing
+    d3.select(this.svg)
+      .append("circle")
+      .attr("cx", wrapX === -9999 ? xy.x : wrapX)
+      .attr("cy", xy.y)
+      .attr("id", "sun-wrap")
+      .attr("r", 200)
+      .attr("opacity", wrapOpacity)
+      .attr("fill", "url(#radialGradient)");
+  }
+
+  drawPath() {
+    const path = this.getPathString(this.isNorthSun());
+    d3.select(this.svg)
+      .append("path")
+      .attr("id", "nightPath")
+      .attr("fill", "rgb(0,0,0)")
+      .attr("fill-opacity", this.options.shadowOpacity)
+      .attr("d", path);
+  }
+
+  drawEquator() {
+    const startPoint = this.coordToXY([0, -180]);
+    const endPoint = this.coordToXY([0, 180]);
+
+    d3.select(this.svg)
+      .append("line")
+      .attr("id", "equator")
+      .attr("x1", startPoint.x)
+      .attr("y1", startPoint.y)
+      .attr("x2", endPoint.x)
+      .attr("y2", endPoint.y)
+      .attr("stroke", "#ffffff")
+      .attr("stroke-opacity", 0.3)
+      .attr("stroke-width", 1);
+  }
+
+  drawParallels() {
+    const parallels = [
+      { lat: 23.5, id: "tropic-cancer" },
+      { lat: -23.5, id: "tropic-capricorn" },
+      { lat: 66.5, id: "arctic-circle" },
+      { lat: -66.5, id: "antarctic-circle" }
+    ];
+
+    parallels.forEach((p) => {
+      const startPoint = this.coordToXY([p.lat, -180]);
+      const endPoint = this.coordToXY([p.lat, 180]);
+
+      d3.select(this.svg)
+        .append("line")
+        .attr("id", p.id)
+        .attr("class", "latitude-line")
+        .attr("x1", startPoint.x)
+        .attr("y1", startPoint.y)
+        .attr("x2", endPoint.x)
+        .attr("y2", endPoint.y)
+        .attr("stroke", "#ffffff")
+        .attr("stroke-opacity", 0.2)
+        .attr("stroke-width", 1)
+        .attr("stroke-dasharray", "2, 4");
+    });
+  }
+
+  // 8 solar 3-hour marks (every 45° of longitude) anchored to the sun's current longitude
+  getThreeHourMarks() {
+    const sunLng = this.getSunLatLng().lng;
+    const marks = [];
+    const midY = this.MAP_HEIGHT / 2;
+    let i = 0;
+    while (i < 8) {
+      const offsetDeg = (i - 4) * 45;
+      const offsetHours = offsetDeg / 15;
+      const hourInfo = this.getSolarHourInfo(offsetHours);
+      const lng = this.wrapLongitude(sunLng + offsetDeg);
+      const topPoint = this.coordToXY([90, lng]);
+      const bottomPoint = this.coordToXY([-90, lng]);
+      marks.push({
+        index: i,
+        offsetHours: offsetHours,
+        hour12: hourInfo.hour12,
+        isMajor: hourInfo.isMajor,
+        label: hourInfo.label,
+        lng: lng,
+        id: `hour-line-${i}`,
+        boxId: `hour-label-box-${i}`,
+        labelId: `hour-label-${i}`,
+        x: topPoint.x,
+        y1: topPoint.y,
+        y2: bottomPoint.y,
+        midY: midY
+      });
+      i++;
+    }
+    return marks;
+  }
+
+  applyLineStyle(selection, isMajor) {
+    selection
+      .attr("stroke", "#ff0000")
+      .attr("stroke-opacity", 0.5)
+      .attr("stroke-width", isMajor ? 2 : 2)
+      .attr("stroke-dasharray", isMajor ? null : "2, 4");
+  }
+
+  applyLabelStyle(selection, isMajor) {
+    const style = this.getLabelGroupStyle(isMajor);
+    selection
+      .attr("fill", style.color)
+      .attr("fill-opacity", style.opacity)
+      .attr("font-size", style.fontSize)
+      .attr("font-family", style.fontFamily)
+      .attr("font-weight", style.fontWeight)
+      .attr("pointer-events", "none");
+  }
+
+  drawThreeHourLines() {
+    const marks = this.getThreeHourMarks();
+
+    marks.forEach((m) => {
+      const lineEl = d3.select(this.svg)
+        .append("line")
+        .attr("id", m.id)
+        .attr("class", "three-hour-line")
+        .attr("data-solar-offset", m.offsetHours)
+        .attr("x1", m.x)
+        .attr("y1", m.y1)
+        .attr("x2", m.x)
+        .attr("y2", m.y2);
+
+      this.applyLineStyle(lineEl, m.isMajor);
+
+      const pos = this.getLabelPosition(m);
+      const boxEl = d3.select(this.svg)
+        .append("rect")
+        .attr("id", m.boxId)
+        .attr("class", "three-hour-label-box");
+      this.applyLabelBoxStyle(boxEl, m.isMajor);
+
+      const labelEl = d3.select(this.svg)
+        .append("text")
+        .attr("id", m.labelId)
+        .attr("class", "three-hour-label")
+        .attr("x", pos.x)
+        .attr("y", pos.y)
+        .attr("dy", "0.35em")
+        .text(m.label);
+
+      this.applyLabelStyle(labelEl, m.isMajor);
+
+      const rect = this.getLabelBoxRect(labelEl, pos, m.isMajor);
+      boxEl
+        .attr("x", rect.x)
+        .attr("y", rect.y)
+        .attr("width", rect.width)
+        .attr("height", rect.height);
+    });
+
+    this.shuffleElements();
+  }
+
+  redrawThreeHourLines(animate = false) {
+    const lines = d3.select(this.svg).selectAll(".three-hour-line");
+    const labels = d3.select(this.svg).selectAll(".three-hour-label");
+    if (lines.empty() || lines[0].length !== 8 || labels.empty() || labels[0].length !== 8) {
+      d3.select(this.svg).selectAll(".three-hour-line, .three-hour-label-box, .three-hour-label").remove();
+      this.drawThreeHourLines();
+      return;
+    }
+
+    const marks = this.getThreeHourMarks();
+    marks.forEach((m) => {
+      const el = d3.select(`#${m.id}`);
+      const labelEl = d3.select(`#${m.labelId}`);
+      if (el.empty() || labelEl.empty()) {
+        d3.select(this.svg).selectAll(".three-hour-line, .three-hour-label-box, .three-hour-label").remove();
+        this.drawThreeHourLines();
+        return;
+      }
+
+      this.applyLineStyle(el, m.isMajor);
+      this.applyLabelStyle(labelEl, m.isMajor);
+
+      const curX = parseFloat(el.attr("x1"));
+      const wrappedJump = Math.abs(m.x - curX) > this.MAP_WIDTH * 0.5;
+
+      const pos = this.getLabelPosition(m);
+      labelEl.text(m.label);
+
+      let boxEl = d3.select(`#${m.boxId}`);
+      if (boxEl.empty()) {
+        boxEl = d3.select(this.svg)
+          .append("rect")
+          .attr("id", m.boxId)
+          .attr("class", "three-hour-label-box");
+      }
+      this.applyLabelBoxStyle(boxEl, m.isMajor);
+      const rect = this.getLabelBoxRect(labelEl, pos, m.isMajor);
+
+      if (animate && !wrappedJump) {
+        el.transition()
+          .duration(this.options.tickDur)
+          .ease("linear")
+          .attr("x1", m.x)
+          .attr("y1", m.y1)
+          .attr("x2", m.x)
+          .attr("y2", m.y2);
+
+        labelEl.transition()
+          .duration(this.options.tickDur)
+          .ease("linear")
+          .attr("x", pos.x)
+          .attr("y", pos.y);
+
+        boxEl.transition()
+          .duration(this.options.tickDur)
+          .ease("linear")
+          .attr("x", rect.x)
+          .attr("y", rect.y)
+          .attr("width", rect.width)
+          .attr("height", rect.height);
+      } else {
+        el.interrupt()
+          .attr("x1", m.x)
+          .attr("y1", m.y1)
+          .attr("x2", m.x)
+          .attr("y2", m.y2);
+
+        labelEl.interrupt()
+          .attr("x", pos.x)
+          .attr("y", pos.y);
+
+        boxEl.interrupt()
+          .attr("x", rect.x)
+          .attr("y", rect.y)
+          .attr("width", rect.width)
+          .attr("height", rect.height);
+      }
+    });
+
+    this.shuffleElements();
+  }
+
+  drawLand() {
+    const renderLand = (data) => {
+      const baseHeight = this.MAP_WIDTH / 2;
+      const projection = d3.geo.equirectangular()
+        .scale(this.PROJECTION_SCALE)
+        .translate([this.MAP_WIDTH / 2, baseHeight / 2])
+        .precision(0.1);
+
+      const worldPath = d3.geo.path().projection(projection);
+
+      const scaleY = this.MAP_HEIGHT / baseHeight;
+
+      d3.select(this.svg)
+        .append("g")
+        .attr("id", "land-group")
+        .attr("transform", `scale(1, ${scaleY})`)
+        .append("path")
+        .attr("id", "land")
+        .attr("fill", "url(#landGradient)")
+        .datum(topojson.feature(data, data.objects.land))
+        .attr("d", worldPath);
+
+      this.shuffleElements();
+    };
+
+    if (this.worldData) {
+      renderLand(this.worldData);
+    } else {
+      $.get(this.WORLD_PATHS_URL, (data) => {
+        this.worldData = data;
+        renderLand(data);
+      });
+    }
+  }
+
+  drawCities() {
+    const renderCities = (data) => {
+      this.cities = [];
+      data.forEach((val, i) => {
+        const coords = [parseFloat(val[2]), parseFloat(val[3])];
+        const xy = this.coordToXY(coords);
+        const id = `city${i}`;
+        const opacity = this.getCityOpacity(coords);
+        const radius = this.getCityRadius(val[0]);
+
+        d3.select(this.svg)
+          .append("circle")
+          .attr("cx", xy.x)
+          .attr("cy", xy.y)
+          .attr("id", id)
+          .attr("r", radius)
+          .attr("opacity", opacity * this.options.lightsOpacity)
+          .attr("fill", this.options.lightsColor);
+
+        this.cities.push({
+          title: val[1],
+          country: val[5],
+          latlng: coords,
+          xy: xy,
+          population: parseInt(val[0], 10),
+          id: id,
+          opacity: opacity
+        });
+      });
+
+      this.shuffleElements();
+    };
+
+    if (this.citiesData) {
+      renderCities(this.citiesData);
+    } else {
+      $.get(this.CITIES_DATA_URL, (data) => {
+        this.citiesData = data;
+        renderCities(data);
+      });
+    }
+  }
+
+  searchCities(str) {
+    let cities = _.filter(this.cities, (val) => val.title.toLowerCase().indexOf(str) === 0);
+    cities = _.sortBy(cities, (val) => val.population);
+    cities.reverse();
+    return cities;
+  }
+
+  redrawSun(animate) {
+    const xy = this.getSunPosition();
+    const curX = parseInt(d3.select("#sun").attr("cx"), 10) || xy.x;
+
+    const wrapX = xy.x < 200 ? xy.x + this.MAP_WIDTH : (xy.x > this.MAP_WIDTH - 200 ? xy.x - this.MAP_WIDTH : -9999);
+    const wrapOpacity = wrapX === -9999 ? 0 : 1;
+
+    // Animate or jump primary sun
+    if (animate && Math.abs(xy.x - curX) < this.MAP_WIDTH * 0.8) {
+      d3.select("#sun")
+        .transition()
+        .duration(this.options.tickDur)
+        .ease("linear")
+        .attr("cx", xy.x)
+        .attr("cy", xy.y);
+    } else {
+      d3.select("#sun")
+        .attr("cx", xy.x)
+        .attr("cy", xy.y);
+    }
+
+    // Animate or update wrapped sun clone
+    const wrapEl = d3.select("#sun-wrap");
+    const curWrapX = parseInt(wrapEl.attr("cx"), 10) || (wrapX === -9999 ? xy.x : wrapX);
+
+    if (animate && wrapX !== -9999 && Math.abs(wrapX - curWrapX) < this.MAP_WIDTH * 0.8) {
+      wrapEl.transition()
+        .duration(this.options.tickDur)
+        .ease("linear")
+        .attr("cx", wrapX)
+        .attr("cy", xy.y)
+        .attr("opacity", wrapOpacity);
+    } else {
+      wrapEl.attr("cx", wrapX === -9999 ? xy.x : wrapX)
+        .attr("cy", xy.y)
+        .attr("opacity", wrapOpacity);
+    }
+  }
+
+  redrawCities() {
+    this.cities.forEach((val, i) => {
+      const opacity = this.getCityOpacity(val.latlng);
+      if (val.opacity !== opacity) {
+        this.cities[i].opacity = opacity;
+        d3.select(`#${val.id}`)
+          .transition()
+          .duration(this.options.tickDur * 2)
+          .attr("opacity", this.options.lightsOpacity * opacity);
+      }
+    });
+  }
+
+  redrawPath(animate) {
+    const path = this.getPathString(this.isNorthSun(this.currDate));
+    const nightPath = d3.select("#nightPath");
+    if (animate) {
+      nightPath.transition()
+        .duration(this.options.tickDur)
+        .ease("linear")
+        .attr("d", path);
+    } else {
+      nightPath.attr("d", path);
+    }
+  }
+
+  redrawAll(increment = 15, animate = true) {
+    this.currDate.setMinutes(this.currDate.getMinutes() + increment);
+    this.redrawPath(animate);
+    this.redrawSun(animate);
+    this.redrawCities();
+    this.redrawThreeHourLines(animate);
+  }
+
+  drawAll() {
+    this.drawSVG();
+    this.createDefs();
+    this.drawLand();
+    this.drawEquator();
+    this.drawParallels();
+    this.drawThreeHourLines();
+    this.drawPath();
+    this.drawSun();
+    this.drawCities();
+  }
+
+  shuffleElements() {
+    $("#land-group").insertBefore("#nightPath");
+    $("#equator").insertBefore("#nightPath");
+    $(".latitude-line").insertBefore("#nightPath");
+    $("#sun").insertBefore("#land-group");
+    $("#sun-wrap").insertBefore("#land-group");
+    $(".three-hour-line").appendTo(this.svg);
+    $(".three-hour-label-box").appendTo(this.svg);
+    $(".three-hour-label").appendTo(this.svg);
+  }
+
+  animate(increment = 0) {
+    if (!this.isAnimating) {
+      this.isAnimating = true;
+      this.animInterval = setInterval(() => {
+        this.redrawAll(increment);
+        $(document).trigger("update-date-time", this.currDate);
+      }, this.options.tickDur);
+    }
+  }
+
+  stop() {
+    this.isAnimating = false;
+    clearInterval(this.animInterval);
+  }
+
+  init() {
+    this.drawAll();
+
+    // Keep time perfectly synced to the actual system clock
+    setInterval(() => {
+      if (this.isAnimating) {
+        return;
+      }
+
+      // Sync directly with real system time instead of mutating blindly
+      this.currDate = new Date();
+
+      // Redraw without animation to snap to the current minute
+      this.redrawPath(false);
+      this.redrawSun(false);
+      this.redrawCities();
+      this.redrawThreeHourLines(false);
+
+      $(document).trigger("update-date-time", this.currDate);
+    }, 10000); // Check every 10 seconds (or 1000ms for exact minute changes)
+  }
 }
-getBuiltInCities() {
-return new Array(
-{ lat: 40.71, lng: -74.01, pop: 8800000 },
-{ lat: 34.05, lng: -118.24, pop: 3900000 },
-{ lat: 41.88, lng: -87.63, pop: 2700000 },
-{ lat: 29.76, lng: -95.37, pop: 2300000 },
-{ lat: 38.90, lng: -77.04, pop: 700000 },
-{ lat: 43.65, lng: -79.38, pop: 2900000 },
-{ lat: 19.43, lng: -99.13, pop: 9200000 },
-{ lat: -23.55, lng: -46.63, pop: 12300000 },
-{ lat: -34.60, lng: -58.38, pop: 3100000 },
-{ lat: -12.05, lng: -77.04, pop: 9700000 },
-{ lat: 4.71, lng: -74.07, pop: 7400000 },
-{ lat: 51.51, lng: -0.13, pop: 8900000 },
-{ lat: 48.86, lng: 2.35, pop: 2100000 },
-{ lat: 52.52, lng: 13.40, pop: 3600000 },
-{ lat: 40.42, lng: -3.70, pop: 3200000 },
-{ lat: 41.90, lng: 12.50, pop: 2800000 },
-{ lat: 55.76, lng: 37.62, pop: 12500000 },
-{ lat: 41.01, lng: 28.98, pop: 15400000 },
-{ lat: 30.04, lng: 31.24, pop: 9500000 },
-{ lat: 6.52, lng: 3.38, pop: 14800000 },
-{ lat: -26.20, lng: 28.05, pop: 5600000 },
-{ lat: -1.29, lng: 36.82, pop: 4400000 },
-{ lat: 25.20, lng: 55.27, pop: 3300000 },
-{ lat: 24.71, lng: 46.68, pop: 7600000 },
-{ lat: 35.69, lng: 51.39, pop: 8700000 },
-{ lat: 19.08, lng: 72.88, pop: 12400000 },
-{ lat: 28.61, lng: 77.21, pop: 16700000 },
-{ lat: 12.97, lng: 77.59, pop: 8400000 },
-{ lat: 22.57, lng: 88.36, pop: 4500000 },
-{ lat: 13.76, lng: 100.50, pop: 10500000 },
-{ lat: 1.35, lng: 103.82, pop: 5700000 },
-{ lat: -6.21, lng: 106.85, pop: 10500000 },
-{ lat: 14.60, lng: 120.98, pop: 13400000 },
-{ lat: 22.32, lng: 114.17, pop: 7500000 },
-{ lat: 31.23, lng: 121.47, pop: 24200000 },
-{ lat: 39.90, lng: 116.41, pop: 21500000 },
-{ lat: 37.57, lng: 126.98, pop: 9700000 },
-{ lat: 35.68, lng: 139.65, pop: 13900000 },
-{ lat: -33.87, lng: 151.21, pop: 5300000 },
-{ lat: -37.81, lng: 144.96, pop: 5000000 },
-{ lat: -36.85, lng: 174.76, pop: 1600000 }
-);
+
+function updateDateTime(date) {
+  $(".curr-time").find("span").html(moment(date).format("HH:mm"));
+  $(".curr-date").find("span").text(moment(date).format("DD MMM"));
 }
-drawAll() {
-while (this.svg.firstChild) {
-this.svg.removeChild(this.svg.firstChild);
-}
-this.svg.setAttribute("width", this.MAP_WIDTH);
-this.svg.setAttribute("height", this.MAP_HEIGHT);
-this.svg.setAttribute("viewBox", "0 0 " + this.MAP_WIDTH + " " + this.MAP_HEIGHT);
-var defs = this.createSvgEl("defs");
-var bgGrad = this.createSvgEl("linearGradient", { id: "bgGradient", x1: "0%", y1: "0%", x2: "100%", y2: "0%" });
-bgGrad.appendChild(this.createSvgEl("stop", { offset: "0%", "stop-color": this.options.bgColorLeft }));
-bgGrad.appendChild(this.createSvgEl("stop", { offset: "100%", "stop-color": this.options.bgColorRight }));
-defs.appendChild(bgGrad);
-var sunGrad = this.createSvgEl("radialGradient", { id: "sunGradient", cx: "50%", cy: "50%", r: "50%" });
-sunGrad.appendChild(this.createSvgEl("stop", { offset: "0%", "stop-color": "#FFF2A6", "stop-opacity": this.options.sunOpacity }));
-sunGrad.appendChild(this.createSvgEl("stop", { offset: "100%", "stop-color": "#FFF2A6", "stop-opacity": "0" }));
-defs.appendChild(sunGrad);
-this.svg.appendChild(defs);
-this.svg.appendChild(this.createSvgEl("rect", {
-class: "map-bg",
-width: this.MAP_WIDTH,
-height: this.MAP_HEIGHT,
-fill: "url(#bgGradient)"
-}));
-var landColor = this.colorLuminance(this.options.bgColorLeft, -0.25);
-if (this.worldData && typeof d3 !== "undefined" && typeof topojson !== "undefined") {
-var projection = d3.geo.equirectangular()
-.scale(this.PROJECTION_SCALE)
-.translate(new Array(this.MAP_WIDTH / 2, this.MAP_HEIGHT / 2))
-.precision(0.1);
-var pathGen = d3.geo.path().projection(projection);
-var land = topojson.feature(this.worldData, this.worldData.objects.land);
-this.svg.appendChild(this.createSvgEl("path", {
-class: "land",
-d: pathGen(land),
-fill: landColor
-}));
-} else {
-var continents = this.getFallbackContinents();
-var pathD = "";
-for (var i = 0; i < continents.length; i++) {
-var ring = continents[i];
-for (var j = 0; j < ring.length; j++) {
-var pt = this.coordToXY(ring[j][1], ring[j][0]);
-pathD += (j === 0 ? "M " : " L ") + pt.x.toFixed(1) + "," + pt.y.toFixed(1);
-}
-pathD += " Z ";
-}
-this.svg.appendChild(this.createSvgEl("path", {
-class: "land",
-d: pathD,
-fill: landColor
-}));
-}
-var sunLatLng = this.getSunLatLng();
-var sunPos = this.coordToXY(sunLatLng.lat, sunLatLng.lng);
-var sunRadius = Math.max(this.MAP_WIDTH * 0.12, 80);
-this.svg.appendChild(this.createSvgEl("circle", {
-class: "sun-glow",
-cx: sunPos.x,
-cy: sunPos.y,
-r: sunRadius,
-fill: "url(#sunGradient)"
-}));
-this.svg.appendChild(this.createSvgEl("path", {
-class: "night-shadow",
-d: this.buildTerminatorPath(),
-fill: "#0B1021",
-opacity: this.options.shadowOpacity
-}));
-var citiesGroup = this.createSvgEl("g", { class: "cities" });
-for (var cIdx = 0; cIdx < this.cities.length; cIdx++) {
-var c = this.cities[cIdx];
-var pos = this.coordToXY(c.lat, c.lng);
-var r = Math.min(Math.max(Math.sqrt(c.pop / 1000000) * 1.1, 1.2), 3);
-var isLit = !this.isDaylight(c.lat, c.lng);
-citiesGroup.appendChild(this.createSvgEl("circle", {
-cx: pos.x,
-cy: pos.y,
-r: r,
-fill: this.options.lightsColor,
-opacity: isLit ? this.options.lightsOpacity : 0
-}));
-}
-this.svg.appendChild(citiesGroup);
-var hoursGroup = this.createSvgEl("g", { class: "solar-hours" });
-for (var offset = -12; offset < 12; offset += 3) {
-var info = this.getSolarHourInfo(offset);
-var style = this.getLabelGroupStyle(info.isMajor);
-var lng = this.wrapLongitude(sunLatLng.lng + offset * 15);
-var x = (lng + 180) * this.SCALAR_X;
-hoursGroup.appendChild(this.createSvgEl("line", {
-x1: x,
-y1: 0,
-x2: x,
-y2: this.MAP_HEIGHT,
-stroke: style.color,
-"stroke-width": info.isMajor ? "1" : "0.5",
-"stroke-dasharray": info.isMajor ? "none" : "3,3",
-opacity: style.opacity * 0.35
-}));
-var box = this.createSvgEl("rect", {
-rx: style.boxRadius,
-ry: style.boxRadius,
-fill: style.boxColor,
-opacity: style.boxOpacity
+
+$(document).ready(() => {
+  const svg = document.getElementById("daylight-map");
+  const map = new DaylightMap(svg, new Date());
+  map.init();
+
+  updateDateTime(map.currDate);
+
+  $(document).on("update-date-time", (date) => {
+    updateDateTime(map.currDate);
+  });
+
+  $(".toggle-btn").on("click", (e) => {
+    e.preventDefault();
+    const $el = $(e.currentTarget);
+    $el.toggleClass("active");
+  });
+
+  $(".js-skip").on("click", (e) => {
+    e.preventDefault();
+    const $el = $(e.currentTarget);
+    let animate = false;
+    map.stop();
+    $(".js-animate").removeClass("animating");
+
+    if ($el.attr("data-animate")) {
+      animate = true;
+    }
+    map.redrawAll(parseInt($el.attr("data-skip"), 10), animate);
+    updateDateTime(map.currDate);
+  });
+
+  $(".js-animate").on("click", (e) => {
+    const $el = $(e.currentTarget);
+    e.preventDefault();
+    if ($el.hasClass("animating")) {
+      $el.removeClass("animating");
+      map.stop();
+    } else {
+      $el.addClass("animating");
+      map.animate(10);
+    }
+  });
 });
-hoursGroup.appendChild(box);
-var text = this.createSvgEl("text", {
-x: x + style.offsetX,
-y: style.offsetY + parseFloat(style.fontSize),
-fill: style.color,
-"font-family": style.fontFamily,
-"font-size": style.fontSize,
-"font-weight": style.fontWeight,
-opacity: style.opacity
-});
-text.textContent = info.label;
-hoursGroup.appendChild(text);
-var bbox = text.getBBox();
-box.setAttribute("x", bbox.x - style.boxPadX);
-box.setAttribute("y", bbox.y - style.boxPadY);
-box.setAttribute("width", bbox.width + style.boxPadX * 2);
-box.setAttribute("height", bbox.height + style.boxPadY * 2);
-}
-this.svg.appendChild(hoursGroup);
-}
-updateDate(date) {
-this.currDate = date || new Date();
-this.drawAll();
-}
-init() {
-this.drawAll();
-var self = this;
-fetch(this.WORLD_PATHS_URL)
-.then(function (res) { return res.json(); })
-.then(function (world) {
-self.worldData = world;
-self.drawAll();
-})
-.catch(function () {});
-}
-}
-(function startDaylightMap() {
-var run = function () {
-var svgEl = document.getElementById("daylight-map") || document.querySelector(".container svg");
-if (!svgEl) return;
-var map = new DaylightMap(svgEl, new Date());
-map.init();
-var updateClock = function () {
-var now = new Date();
-var timeEl = document.querySelector(".curr-time > span");
-var dateEl = document.querySelector(".curr-date > span");
-if (timeEl) {
-timeEl.textContent = now.toLocaleTimeString(new Array(), { hour: "2-digit", minute: "2-digit" });
-}
-if (dateEl) {
-dateEl.textContent = now.toLocaleDateString(new Array(), { month: "short", day: "numeric" });
-}
-map.updateDate(now);
-};
-updateClock();
-setInterval(updateClock, 60000);
-};
-if (document.readyState === "loading") {
-document.addEventListener("DOMContentLoaded", run);
-} else {
-run();
-}
-})();
