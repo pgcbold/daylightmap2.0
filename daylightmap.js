@@ -45,7 +45,8 @@ class DaylightMap {
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    this.WORLD_PATHS_URL = "https://jsdelivr.net";
+    this.WORLD_PATHS_URL = "https://" + "cdn.jsdelivr.net/npm/world-atlas@1.1.4/world/50m.json";
+    this.SVG_NS = "http://" + "www.w3.org/2000/svg";
     this.svg = svg;
     this.currDate = date || new Date();
     this.worldData = null;
