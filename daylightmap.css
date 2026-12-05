@@ -1,0 +1,87 @@
+:root {
+  --font-family-mono: menlo, "source-code-pro", "andale mono", "courier new", sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #1A233B;
+  font-family: var(--font-family-mono);
+  text-align: center;
+}
+
+body::-webkit-scrollbar {
+  display: none;
+}
+
+/* Make container fill the entire viewport dynamically */
+.container {
+  position: relative;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  display: block;
+
+  /* Removed the old padding-top: 50% aspect ratio lock */
+}
+
+.container svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.controls {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 145px;
+  color: #CDD6EB;
+  z-index: 10;
+}
+
+.controls::before {
+  display: block;
+  height: 5px;
+  width: 100%;
+  content: "";
+  background-image: linear-gradient(to left, #DF5862, #F3B142);
+}
+
+.controls .curr-time {
+  margin-top: 9px;
+  margin-right: 12px;
+  text-align: right;
+}
+
+.controls .curr-time > span {
+  line-height: 100%;
+  font-size: 35px;
+  opacity: 0.9;
+}
+
+.controls .curr-date {
+  margin-top: 3px;
+  margin-right: 15px;
+  text-align: right;
+}
+
+.controls .curr-date > span {
+  line-height: 100%;
+  font-size: 20px;
+  opacity: 0.6;
+}
