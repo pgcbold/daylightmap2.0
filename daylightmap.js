@@ -802,12 +802,19 @@ class DaylightMap {
     const sunWrap = this.svg.querySelector("#sun-wrap");
 
     if (landGroup && nightPath) this.svg.insertBefore(landGroup, nightPath);
-    if (equator && nightPath) this.svg.insertBefore(equator, nightPath);
-    this.svg.querySelectorAll(".latitude-line").forEach((latLine) => {
-      if (nightPath) this.svg.insertBefore(latLine, nightPath);
-    });
     if (sun && landGroup) this.svg.insertBefore(sun, landGroup);
     if (sunWrap && landGroup) this.svg.insertBefore(sunWrap, landGroup);
+
+    // Place equator and tropic/polar parallels above nightPath, below red 3-hour lines
+    if (nightPath) {
+      let anchor = nightPath.nextSibling;
+      if (equator) {
+        this.svg.insertBefore(equator, anchor);
+      }
+      this.svg.querySelectorAll(".latitude-line").forEach((latLine) => {
+        this.svg.insertBefore(latLine, anchor);
+      });
+    }
 
     this.svg.querySelectorAll(".three-hour-line, .three-hour-label-box, .three-hour-label").forEach((el) => {
       this.svg.appendChild(el);
