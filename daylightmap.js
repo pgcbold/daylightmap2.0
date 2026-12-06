@@ -1,953 +1,809 @@
-class DaylightMap {
-  constructor(svg, date, options = {}) {
-    if (!svg) {
-      throw new TypeError("DaylightMap must be instantiated with a valid SVG");
-    }
-
-    this.options = {
-      tickDur: options.tickDur || 400,
-      shadowOpacity: options.shadowOpacity != null ? options.shadowOpacity : 0.7,
-      bgColorLeft: options.bgColorLeft || "#42448A",
-      bgColorRight: options.bgColorRight || "#42448A",
-      lightsColor: options.lightsColor || "#FFBEA0",
-      lightsOpacity: options.lightsOpacity != null ? options.lightsOpacity : 1,
-      sunOpacity: options.sunOpacity != null ? options.sunOpacity : 0.4,
-      minCityPopulation: options.minCityPopulation != null ? options.minCityPopulation : 50000,
-      citiesDataUrl: options.citiesDataUrl || "./cities.json",
-      // Unified label options for 12 & 6 marks (12 AM, 6 AM, 12 PM, 6 PM)
-      labelColor12And6: options.labelColor12And6 || "#ffffff",
-      labelFontSize12And6: options.labelFontSize12And6 || "20px",
-      labelFont12And6: options.labelFont12And6 || "sans-serif",
-      labelBold12And6: options.labelBold12And6 != null ? options.labelBold12And6 : false,
-      labelOffsetX12And6: options.labelOffsetX12And6 != null ? options.labelOffsetX12And6 : 6,
-      labelOffsetY12And6: options.labelOffsetY12And6 != null ? options.labelOffsetY12And6 : 15,
-      labelOpacity12And6: options.labelOpacity12And6 != null ? options.labelOpacity12And6 : 1,
-      // Background box options for 12 & 6 labels
-      labelBoxColor12And6: options.labelBoxColor12And6 || "#000000",
-      labelBoxOpacity12And6: options.labelBoxOpacity12And6 != null ? options.labelBoxOpacity12And6 : 0.6,
-      labelBoxPaddingX12And6: options.labelBoxPaddingX12And6 != null ? options.labelBoxPaddingX12And6 : 6,
-      labelBoxPaddingY12And6: options.labelBoxPaddingY12And6 != null ? options.labelBoxPaddingY12And6 : 3,
-      labelBoxRadius12And6: options.labelBoxRadius12And6 != null ? options.labelBoxRadius12And6 : 5,
-      // Unified label options for 3 & 9 marks (3 AM, 9 AM, 3 PM, 9 PM)
-      labelColor3And9: options.labelColor3And9 || "#ffffff",
-      labelFontSize3And9: options.labelFontSize3And9 || "10px",
-      labelFont3And9: options.labelFont3And9 || "sans-serif",
-      labelBold3And9: options.labelBold3And9 != null ? options.labelBold3And9 : false,
-      labelOffsetX3And9: options.labelOffsetX3And9 != null ? options.labelOffsetX3And9 : 5,
-      labelOffsetY3And9: options.labelOffsetY3And9 != null ? options.labelOffsetY3And9 : 8,
-      labelOpacity3And9: options.labelOpacity3And9 != null ? options.labelOpacity3And9 : 0.7,
-      // Background box options for 3 & 9 labels
-      labelBoxColor3And9: options.labelBoxColor3And9 || "#000000",
-      labelBoxOpacity3And9: options.labelBoxOpacity3And9 != null ? options.labelBoxOpacity3And9 : 0.5,
-      labelBoxPaddingX3And9: options.labelBoxPaddingX3And9 != null ? options.labelBoxPaddingX3And9 : 4,
-      labelBoxPaddingY3And9: options.labelBoxPaddingY3And9 != null ? options.labelBoxPaddingY3And9 : 2,
-      labelBoxRadius3And9: options.labelBoxRadius3And9 != null ? options.labelBoxRadius3And9 : 3
-    };
-
-    // Finer sampling steps for smoother shadow terminator curves
-    this.PRECISION_LAT = options.precisionLat || 0.25;
-    this.PRECISION_LNG = options.precisionLng || 2;
-
-    this.MAP_WIDTH = window.innerWidth || document.documentElement.clientWidth || 1200;
-    this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
-    this.updateScalars();
-
-    // Reliable CDN world topology + local repository cities.json dataset
-    this.WORLD_PATHS_URL = "https://cdn.jsdelivr.net/npm/world-atlas@1.1.4/world/50m.json";
-    this.CITIES_DATA_URL = this.options.citiesDataUrl;
-    this.SVG_NS = "http://www.w3.org/2000/svg";
-
-    this.svg = svg;
-    this.isAnimating = false;
-    this.cities = [];
-    this.animInterval = null;
-    this.clockInterval = null;
-    this.currDate = date || new Date();
-    this.worldData = null;
-    this.citiesData = [];
-
-    window.addEventListener("resize", () => {
-      const w = window.innerWidth || document.documentElement.clientWidth;
-      const h = window.innerHeight || document.documentElement.clientHeight;
-      if (w > 0 && h > 0) {
-        this.MAP_WIDTH = w;
-        this.MAP_HEIGHT = h;
-        this.updateScalars();
-        this.redrawForResize();
-      }
-    });
-  }
-
-  updateScalars() {
-    this.SCALAR_X = this.MAP_WIDTH / 360;
-    this.SCALAR_Y = this.MAP_HEIGHT / 180;
-    this.PROJECTION_SCALE = this.MAP_WIDTH / 6.25;
-  }
-
-  redrawForResize() {
-    while (this.svg.firstChild) {
-      this.svg.removeChild(this.svg.firstChild);
-    }
-    this.drawAll();
-  }
-
-  createSvgEl(tag, attrs = {}) {
-    const el = document.createElementNS(this.SVG_NS, tag);
-    Object.keys(attrs).forEach((key) => {
-      if (attrs[key] !== null && attrs[key] !== undefined) {
-        el.setAttribute(key, attrs[key]);
-      }
-    });
-    return el;
-  }
-
-  colorLuminance(hex, lum = 0) {
-    let rgb = "#";
-    let clean = String(hex).replace(/[^0-9a-f]/gi, "");
-    if (clean.length < 6) {
-      clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
-    }
-    for (let i = 0; i < 3; i++) {
-      const c = parseInt(clean.substr(i * 2, 2), 16);
-      const adj = Math.round(Math.min(Math.max(0, c + c * lum), 255)).toString(16);
-      rgb += ("00" + adj).substr(adj.length);
-    }
-    return rgb;
-  }
-
-  getSunPositionObj(date, lat, lng) {
-    if (typeof SunCalc !== "undefined" && SunCalc && typeof SunCalc.getPosition === "function") {
-      return SunCalc.getPosition(date, lat, lng);
-    }
-    const rad = Math.PI / 180;
-    const dayMs = 86400000;
-    const J2000 = 2451545;
-    const d = date.valueOf() / dayMs - 0.5 + 2440588 - J2000;
-    const M = rad * (357.5291 + 0.98560028 * d);
-    const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M));
-    const L = M + C + 102.9372 * rad + Math.PI;
-    const dec = Math.asin(Math.sin(L) * Math.sin(23.4397 * rad));
-    const ra = Math.atan2(Math.sin(L) * Math.cos(23.4397 * rad), Math.cos(L));
-    const H = rad * (280.16 + 360.9856235 * d) + lng * rad - ra;
-    const phi = lat * rad;
-    const altitude = Math.asin(
-      Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H)
-    );
-    return { altitude };
-  }
-
-  isDaylight(objOrLat, lng) {
-    if (typeof objOrLat === "object" && objOrLat !== null) {
-      return objOrLat.altitude > 0;
-    }
-    return this.getSunPositionObj(this.currDate, objOrLat, lng).altitude > 0;
-  }
-
-  isNorthSun() {
-    return this.isDaylight(this.getSunPositionObj(this.currDate, 90, 0));
-  }
-
-  getSunriseSunsetLatitude(lng, northSun) {
-    const startLat = northSun ? -90 : 90;
-    const endLat = northSun ? 90 : -90;
-    const delta = northSun ? this.PRECISION_LAT : -this.PRECISION_LAT;
-    let lat = startLat;
-    while ((delta > 0 && lat <= endLat) || (delta < 0 && lat >= endLat)) {
-      if (this.isDaylight(this.getSunPositionObj(this.currDate, lat, lng))) {
-        return lat;
-      }
-      lat += delta;
-    }
-    return endLat;
-  }
-
-  getAllSunPositionsAtLng(lng) {
-    let lat = -90;
-    let peak = 0;
-    let result = [0, 0];
-    while (lat < 90) {
-      const alt = this.getSunPositionObj(this.currDate, lat, lng).altitude;
-      if (alt > peak) {
-        peak = alt;
-        result = [peak, lat];
-      }
-      lat += this.PRECISION_LNG;
-    }
-    return result;
-  }
-
-  getSunLatLng() {
-    let lng = -180;
-    let peak = 0;
-    let result = [0, 0];
-    while (lng < 180) {
-      const alt = this.getAllSunPositionsAtLng(lng);
-      if (alt[0] > peak) {
-        peak = alt[0];
-        result = [alt[1], lng];
-      }
-      lng += this.PRECISION_LAT;
-    }
-    return { lat: result[0], lng: result[1] };
-  }
-
-  getSunPosition() {
-    const latLng = this.getSunLatLng();
-    return this.coordToXY([latLng.lat, latLng.lng]);
-  }
-
-  wrapLongitude(lng) {
-    return (((lng + 180) % 360) + 360) % 360 - 180;
-  }
-
-  getSolarHourInfo(offsetHours) {
-    const hour24 = (((12 + offsetHours) % 24) + 24) % 24;
-    const period = hour24 < 12 ? "AM" : "PM";
-    let hour12 = hour24 % 12;
-    if (hour12 === 0) {
-      hour12 = 12;
-    }
-    return {
-      hour12,
-      isMajor: hour12 === 12 || hour12 === 6,
-      label: `${hour12} ${period}`
-    };
-  }
-
-  getLabelGroupStyle(isMajor) {
-    if (isMajor) {
-      return {
-        color: this.options.labelColor12And6,
-        fontSize: this.options.labelFontSize12And6,
-        fontFamily: this.options.labelFont12And6,
-        fontWeight: this.options.labelBold12And6 ? "bold" : "normal",
-        offsetX: this.options.labelOffsetX12And6,
-        offsetY: this.options.labelOffsetY12And6,
-        opacity: this.options.labelOpacity12And6,
-        boxColor: this.options.labelBoxColor12And6,
-        boxOpacity: this.options.labelBoxOpacity12And6,
-        boxPadX: this.options.labelBoxPaddingX12And6,
-        boxPadY: this.options.labelBoxPaddingY12And6,
-        boxRadius: this.options.labelBoxRadius12And6
-      };
-    }
-    return {
-      color: this.options.labelColor3And9,
-      fontSize: this.options.labelFontSize3And9,
-      fontFamily: this.options.labelFont3And9,
-      fontWeight: this.options.labelBold3And9 ? "bold" : "normal",
-      offsetX: this.options.labelOffsetX3And9,
-      offsetY: this.options.labelOffsetY3And9,
-      opacity: this.options.labelOpacity3And9,
-      boxColor: this.options.labelBoxColor3And9,
-      boxOpacity: this.options.labelBoxOpacity3And9,
-      boxPadX: this.options.labelBoxPaddingX3And9,
-      boxPadY: this.options.labelBoxPaddingY3And9,
-      boxRadius: this.options.labelBoxRadius3And9
-    };
-  }
-
-  getLabelPosition(mark) {
-    const style = this.getLabelGroupStyle(mark.isMajor);
-    return { x: mark.x + style.offsetX, y: mark.midY + style.offsetY };
-  }
-
-  getLabelBoxRect(labelEl, pos, isMajor) {
-    const style = this.getLabelGroupStyle(isMajor);
-    let bbox = { width: 0, height: 0 };
-    try {
-      if (labelEl && typeof labelEl.getBBox === "function") {
-        bbox = labelEl.getBBox();
-      }
-    } catch (e) {
-      // Fallback if getBBox fails
-    }
-    const fontPx = parseFloat(style.fontSize) || (isMajor ? 20 : 10);
-    const textWidth = bbox.width > 0 ? bbox.width : fontPx * 2.8;
-    const textHeight = bbox.height > 0 ? bbox.height : fontPx * 1.15;
-    return {
-      x: pos.x - style.boxPadX,
-      y: pos.y - textHeight * 0.5 - style.boxPadY,
-      width: textWidth + style.boxPadX * 2,
-      height: textHeight + style.boxPadY * 2
-    };
-  }
-
-  getAllSunriseSunsetCoords(northSun) {
-    const coords = [];
-    for (let lng = -180; lng < 180; lng += this.PRECISION_LNG) {
-      coords.push([this.getSunriseSunsetLatitude(lng, northSun), lng]);
-    }
-    coords.push([this.getSunriseSunsetLatitude(180, northSun), 180]);
-    return coords;
-  }
-
-  coordToXY(coord) {
-    return {
-      x: (coord[1] + 180) * this.SCALAR_X,
-      y: this.MAP_HEIGHT - (coord[0] + 90) * this.SCALAR_Y
-    };
-  }
-
-  buildSmoothPathString(points) {
-    if (!points || points.length === 0) return "";
-    if (points.length === 1) return ` L ${points[0].x.toFixed(2)},${points[0].y.toFixed(2)}`;
-    if (points.length === 2) {
-      return ` L ${points[0].x.toFixed(2)},${points[0].y.toFixed(2)} L ${points[1].x.toFixed(2)},${points[1].y.toFixed(2)}`;
-    }
-    let d = ` L ${points[0].x.toFixed(2)},${points[0].y.toFixed(2)}`;
-    for (let i = 0; i < points.length - 1; i++) {
-      const p0 = points[i === 0 ? i : i - 1];
-      const p1 = points[i];
-      const p2 = points[i + 1];
-      const p3 = points[i + 2 < points.length ? i + 2 : i + 1];
-
-      const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = p1.y + (p2.y - p0.y) / 6;
-      const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = p2.y - (p3.y - p1.y) / 6;
-
-      d += ` C ${cp1x.toFixed(2)},${cp1y.toFixed(2)} ${cp2x.toFixed(2)},${cp2y.toFixed(2)} ${p2.x.toFixed(2)},${p2.y.toFixed(2)}`;
-    }
-    return d;
-  }
-
-  getPath(northSun) {
-    return this.getAllSunriseSunsetCoords(northSun).map((val) => this.coordToXY(val));
-  }
-
-  getPathString(northSun) {
-    const yStart = !northSun ? 0 : this.MAP_HEIGHT;
-    const path = this.getPath(northSun);
-    return `M 0 ${yStart}${this.buildSmoothPathString(path)} L ${this.MAP_WIDTH}, ${yStart} L 0, ${yStart}`;
-  }
-
-  createDefs() {
-    const defs = this.createSvgEl("defs");
-
-    const bgGrad = this.createSvgEl("linearGradient", {
-      id: "gradient",
-      x1: "0%",
-      y1: "0%",
-      x2: "100%",
-      y2: "0%"
-    });
-    bgGrad.appendChild(this.createSvgEl("stop", { offset: "0%", "stop-color": this.options.bgColorLeft }));
-    bgGrad.appendChild(this.createSvgEl("stop", { offset: "100%", "stop-color": this.options.bgColorRight }));
-    defs.appendChild(bgGrad);
-
-    const landGrad = this.createSvgEl("linearGradient", {
-      id: "landGradient",
-      x1: "0%",
-      y1: "0%",
-      x2: "100%",
-      y2: "0%"
-    });
-    landGrad.appendChild(this.createSvgEl("stop", {
-      offset: "0%",
-      "stop-color": this.colorLuminance(this.options.bgColorLeft, -0.5)
-    }));
-    landGrad.appendChild(this.createSvgEl("stop", {
-      offset: "100%",
-      "stop-color": this.colorLuminance(this.options.bgColorRight, -0.5)
-    }));
-    defs.appendChild(landGrad);
-
-    const radialGrad = this.createSvgEl("radialGradient", { id: "radialGradient" });
-    const stops = [
-      { offset: "0%", opacity: this.options.sunOpacity },
-      { offset: "40%", opacity: this.options.sunOpacity * 0.6 },
-      { offset: "60%", opacity: this.options.sunOpacity * 0.3 },
-      { offset: "80%", opacity: this.options.sunOpacity * 0.08 },
-      { offset: "100%", opacity: 0 }
-    ];
-    stops.forEach((s) => {
-      radialGrad.appendChild(this.createSvgEl("stop", {
-        offset: s.offset,
-        "stop-opacity": s.opacity,
-        "stop-color": "rgb(255, 255, 150)"
-      }));
-    });
-    defs.appendChild(radialGrad);
-
-    this.svg.appendChild(defs);
-  }
-
-  drawSVG() {
-    this.svg.setAttribute("width", this.MAP_WIDTH);
-    this.svg.setAttribute("height", this.MAP_HEIGHT);
-    this.svg.setAttribute("viewBox", `0 0 ${this.MAP_WIDTH} ${this.MAP_HEIGHT}`);
-    this.svg.appendChild(this.createSvgEl("rect", {
-      width: this.MAP_WIDTH,
-      height: this.MAP_HEIGHT,
-      fill: "url(#gradient)"
-    }));
-  }
-
-  drawSun() {
-    const xy = this.getSunPosition();
-    const wrapX = xy.x < 200 ? xy.x + this.MAP_WIDTH : (xy.x > this.MAP_WIDTH - 200 ? xy.x - this.MAP_WIDTH : -9999);
-    const wrapOpacity = wrapX === -9999 ? 0 : 1;
-
-    this.svg.appendChild(this.createSvgEl("circle", {
-      cx: xy.x,
-      cy: xy.y,
-      id: "sun",
-      r: 200,
-      opacity: 1,
-      fill: "url(#radialGradient)"
-    }));
-
-    this.svg.appendChild(this.createSvgEl("circle", {
-      cx: wrapX === -9999 ? xy.x : wrapX,
-      cy: xy.y,
-      id: "sun-wrap",
-      r: 200,
-      opacity: wrapOpacity,
-      fill: "url(#radialGradient)"
-    }));
-  }
-
-  drawPath() {
-    this.svg.appendChild(this.createSvgEl("path", {
-      id: "nightPath",
-      fill: "rgb(0,0,0)",
-      "fill-opacity": this.options.shadowOpacity,
-      d: this.getPathString(this.isNorthSun())
-    }));
-  }
-
-  drawEquator() {
-    const startPoint = this.coordToXY([0, -180]);
-    const endPoint = this.coordToXY([0, 180]);
-    this.svg.appendChild(this.createSvgEl("line", {
-      id: "equator",
-      x1: startPoint.x,
-      y1: startPoint.y,
-      x2: endPoint.x,
-      y2: endPoint.y,
-      stroke: "#ffffff",
-      "stroke-opacity": 0.3,
-      "stroke-width": 1
-    }));
-  }
-
-  drawParallels() {
-    const parallels = [
-      { lat: 23.5, id: "tropic-cancer" },
-      { lat: -23.5, id: "tropic-capricorn" },
-      { lat: 66.5, id: "arctic-circle" },
-      { lat: -66.5, id: "antarctic-circle" }
-    ];
-
-    parallels.forEach((p) => {
-      const startPoint = this.coordToXY([p.lat, -180]);
-      const endPoint = this.coordToXY([p.lat, 180]);
-      this.svg.appendChild(this.createSvgEl("line", {
-        id: p.id,
-        class: "latitude-line",
-        x1: startPoint.x,
-        y1: startPoint.y,
-        x2: endPoint.x,
-        y2: endPoint.y,
-        stroke: "#ffffff",
-        "stroke-opacity": 0.2,
-        "stroke-width": 1,
-        "stroke-dasharray": "2, 4"
-      }));
-    });
-  }
-
-  getThreeHourMarks() {
-    const sunLng = this.getSunLatLng().lng;
-    const marks = [];
-    const midY = this.MAP_HEIGHT / 2;
-    for (let i = 0; i < 8; i++) {
-      const offsetDeg = (i - 4) * 45;
-      const offsetHours = offsetDeg / 15;
-      const hourInfo = this.getSolarHourInfo(offsetHours);
-      const lng = this.wrapLongitude(sunLng + offsetDeg);
-      const topPoint = this.coordToXY([90, lng]);
-      const bottomPoint = this.coordToXY([-90, lng]);
-      marks.push({
-        index: i,
-        offsetHours,
-        hour12: hourInfo.hour12,
-        isMajor: hourInfo.isMajor,
-        label: hourInfo.label,
-        lng,
-        id: `hour-line-${i}`,
-        boxId: `hour-label-box-${i}`,
-        labelId: `hour-label-${i}`,
-        x: topPoint.x,
-        y1: topPoint.y,
-        y2: bottomPoint.y,
-        midY
-      });
-    }
-    return marks;
-  }
-
-  drawThreeHourLines() {
-    const marks = this.getThreeHourMarks();
-    marks.forEach((m) => {
-      const style = this.getLabelGroupStyle(m.isMajor);
-      this.svg.appendChild(this.createSvgEl("line", {
-        id: m.id,
-        class: "three-hour-line",
-        "data-solar-offset": m.offsetHours,
-        x1: m.x,
-        y1: m.y1,
-        x2: m.x,
-        y2: m.y2,
-        stroke: "#ff0000",
-        "stroke-opacity": 0.5,
-        "stroke-width": 2,
-        "stroke-dasharray": m.isMajor ? null : "2, 4"
-      }));
-
-      const pos = this.getLabelPosition(m);
-      const boxEl = this.createSvgEl("rect", {
-        id: m.boxId,
-        class: "three-hour-label-box",
-        fill: style.boxColor,
-        "fill-opacity": style.boxOpacity,
-        rx: style.boxRadius,
-        ry: style.boxRadius,
-        "pointer-events": "none"
-      });
-      this.svg.appendChild(boxEl);
-
-      const labelEl = this.createSvgEl("text", {
-        id: m.labelId,
-        class: "three-hour-label",
-        x: pos.x,
-        y: pos.y,
-        dy: "0.35em",
-        fill: style.color,
-        "fill-opacity": style.opacity,
-        "font-size": style.fontSize,
-        "font-family": style.fontFamily,
-        "font-weight": style.fontWeight,
-        "pointer-events": "none"
-      });
-      labelEl.textContent = m.label;
-      this.svg.appendChild(labelEl);
-
-      const rect = this.getLabelBoxRect(labelEl, pos, m.isMajor);
-      boxEl.setAttribute("x", rect.x);
-      boxEl.setAttribute("y", rect.y);
-      boxEl.setAttribute("width", rect.width);
-      boxEl.setAttribute("height", rect.height);
-    });
-
-    this.shuffleElements();
-  }
-
-  redrawThreeHourLines() {
-    this.svg.querySelectorAll(".three-hour-line, .three-hour-label-box, .three-hour-label")
-      .forEach((el) => el.remove());
-    this.drawThreeHourLines();
-  }
-
-  buildGeoPathString(geoJson, width, height) {
-    const coordsToXY = ([lng, lat]) => [
-      ((lng + 180) / 360) * width,
-      height - ((lat + 90) / 180) * height
-    ];
-
-    const ringToPath = (ring) => {
-      if (!ring || !ring.length) return "";
-      let d = "";
-      for (let i = 0; i < ring.length; i++) {
-        if (i > 0 && Math.abs(ring[i][0] - ring[i - 1][0]) > 180) {
-          const [x, y] = coordsToXY(ring[i]);
-          d += ` M ${x.toFixed(2)},${y.toFixed(2)}`;
-          continue;
-        }
-        const [x, y] = coordsToXY(ring[i]);
-        d += (i === 0 ? "M " : " L ") + `${x.toFixed(2)},${y.toFixed(2)}`;
-      }
-      return d + " Z";
-    };
-
-    const geomToPath = (geom) => {
-      if (!geom) return "";
-      if (geom.type === "Polygon") {
-        return geom.coordinates.map(ringToPath).join(" ");
-      }
-      if (geom.type === "MultiPolygon") {
-        return geom.coordinates.map((poly) => poly.map(ringToPath).join(" ")).join(" ");
-      }
-      if (geom.type === "Feature") {
-        return geomToPath(geom.geometry);
-      }
-      if (geom.type === "FeatureCollection") {
-        return geom.features.map(geomToPath).join(" ");
-      }
-      if (geom.type === "GeometryCollection") {
-        return geom.geometries.map(geomToPath).join(" ");
-      }
-      return "";
-    };
-
-    return geomToPath(geoJson);
-  }
-
-  drawLand() {
-    const existing = this.svg.querySelector("#land-group");
-    if (existing) existing.remove();
-
-    const baseHeight = this.MAP_WIDTH / 2;
-    const scaleY = this.MAP_HEIGHT / baseHeight;
-    let dAttr = "";
-
-    if (this.worldData && typeof topojson !== "undefined" && topojson && this.worldData.objects && this.worldData.objects.land) {
-      const feature = topojson.feature(this.worldData, this.worldData.objects.land);
-      if (typeof d3 !== "undefined" && d3 && d3.geo && typeof d3.geo.equirectangular === "function") {
-        const projection = d3.geo.equirectangular()
-          .scale(this.PROJECTION_SCALE)
-          .translate([this.MAP_WIDTH / 2, baseHeight / 2])
-          .precision(0.1);
-        const worldPath = d3.geo.path().projection(projection);
-        dAttr = worldPath(feature) || "";
-      } else {
-        dAttr = this.buildGeoPathString(feature, this.MAP_WIDTH, baseHeight);
-      }
-    }
-
-    const group = this.createSvgEl("g", {
-      id: "land-group",
-      transform: `scale(1, ${scaleY})`
-    });
-    group.appendChild(this.createSvgEl("path", {
-      id: "land",
-      fill: "url(#landGradient)",
-      d: dAttr
-    }));
-    this.svg.appendChild(group);
-    this.shuffleElements();
-  }
-
-  getCityOpacity(coord) {
-    return this.isDaylight(this.getSunPositionObj(this.currDate, coord[0], coord[1])) ? 0 : 1;
-  }
-
-  getCityRadius(population) {
-    if (population < 100000) return 0.25;
-    if (population < 500000) return 0.4;
-    if (population < 1000000) return 0.6;
-    if (population < 5000000) return 0.8;
-    if (population < 10000000) return 1;
-    return 1.2;
-  }
-
-  normalizeExternalCities(raw) {
-    const minPop = this.options.minCityPopulation;
-    const list = Array.isArray(raw)
-      ? raw
-      : (raw && Array.isArray(raw.cities) ? raw.cities : (raw && Array.isArray(raw.data) ? raw.data : []));
-    const normalized = [];
-
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      if (!item) continue;
-
-      if (Array.isArray(item)) {
-        const pop = parseInt(item[0], 10) || 0;
-        const lat = parseFloat(item[2]);
-        const lng = parseFloat(item[3]);
-        if (pop > minPop && !Number.isNaN(lat) && !Number.isNaN(lng)) {
-          normalized.push([pop, item[1] || "", lat, lng, item[4] || "", item[5] || ""]);
-        }
-        continue;
-      }
-
-      const pop = parseInt(item.population != null ? item.population : item.pop, 10) || 0;
-      if (pop <= minPop) continue;
-
-      let lat = parseFloat(item.lat != null ? item.lat : item.latitude);
-      let lng = parseFloat(item.lng != null ? item.lng : (item.lon != null ? item.lon : item.longitude));
-      if ((Number.isNaN(lat) || Number.isNaN(lng)) && item.loc && Array.isArray(item.loc.coordinates)) {
-        lng = parseFloat(item.loc.coordinates[0]);
-        lat = parseFloat(item.loc.coordinates[1]);
-      }
-      if (Number.isNaN(lat) || Number.isNaN(lng)) continue;
-
-      const name = item.name || item.city || item.city_ascii || "";
-      const admin = item.adminCode || item.admin1 || item.admin_name || item.state || "";
-      const country = item.country || item.iso2 || "";
-      normalized.push([pop, name, lat, lng, admin, country]);
-    }
-
-    normalized.sort((a, b) => b[0] - a[0]);
-    return normalized;
-  }
-
-  async loadCitiesData() {
-    try {
-      const res = await fetch(this.CITIES_DATA_URL, { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} loading ${this.CITIES_DATA_URL}`);
-      }
-      const payload = await res.json();
-      const filtered = this.normalizeExternalCities(payload);
-      if (filtered.length > 0) {
-        this.citiesData = filtered;
-        this.drawCities();
-      }
-    } catch (e) {
-      console.warn("Could not load local cities data:", e);
-    }
-  }
-
-  drawCities() {
-    const existingGroup = this.svg.querySelector("#city-lights");
-    if (existingGroup) existingGroup.remove();
-    this.cities = [];
-
-    const data = Array.isArray(this.citiesData) ? this.citiesData : [];
-    const group = this.createSvgEl("g", { id: "city-lights" });
-    const frag = document.createDocumentFragment();
-
-    data.forEach((val, i) => {
-      const coords = [parseFloat(val[2]), parseFloat(val[3])];
-      if (Number.isNaN(coords[0]) || Number.isNaN(coords[1])) return;
-
-      const pop = parseInt(val[0], 10) || 0;
-      if (pop <= this.options.minCityPopulation) return;
-
-      const xy = this.coordToXY(coords);
-      const id = `city${i}`;
-      const opacity = this.getCityOpacity(coords);
-      const radius = this.getCityRadius(pop);
-
-      const circleEl = this.createSvgEl("circle", {
-        cx: xy.x.toFixed(2),
-        cy: xy.y.toFixed(2),
-        id,
-        class: "city-light",
-        r: radius,
-        opacity: opacity * this.options.lightsOpacity,
-        fill: this.options.lightsColor
-      });
-      frag.appendChild(circleEl);
-
-      this.cities.push({
-        title: val[1],
-        admin: val[4],
-        country: val[5],
-        latlng: coords,
-        xy,
-        population: pop,
-        id,
-        opacity,
-        el: circleEl
-      });
-    });
-
-    group.appendChild(frag);
-    this.svg.appendChild(group);
-    this.shuffleElements();
-  }
-
-  searchCities(str) {
-    const query = String(str || "").toLowerCase();
-    return this.cities
-      .filter((val) => String(val.title || "").toLowerCase().indexOf(query) === 0)
-      .sort((a, b) => b.population - a.population);
-  }
-
-  redrawSun() {
-    const xy = this.getSunPosition();
-    const wrapX = xy.x < 200 ? xy.x + this.MAP_WIDTH : (xy.x > this.MAP_WIDTH - 200 ? xy.x - this.MAP_WIDTH : -9999);
-    const wrapOpacity = wrapX === -9999 ? 0 : 1;
-
-    const sunEl = this.svg.querySelector("#sun");
-    if (sunEl) {
-      sunEl.setAttribute("cx", xy.x);
-      sunEl.setAttribute("cy", xy.y);
-    }
-
-    const wrapEl = this.svg.querySelector("#sun-wrap");
-    if (wrapEl) {
-      wrapEl.setAttribute("cx", wrapX === -9999 ? xy.x : wrapX);
-      wrapEl.setAttribute("cy", xy.y);
-      wrapEl.setAttribute("opacity", wrapOpacity);
-    }
-  }
-
-  redrawCities() {
-    for (let i = 0; i < this.cities.length; i++) {
-      const city = this.cities[i];
-      const opacity = this.getCityOpacity(city.latlng);
-      if (city.opacity !== opacity) {
-        city.opacity = opacity;
-        if (city.el) {
-          city.el.setAttribute("opacity", this.options.lightsOpacity * opacity);
-        }
-      }
-    }
-  }
-
-  redrawPath() {
-    const nightPath = this.svg.querySelector("#nightPath");
-    if (nightPath) {
-      nightPath.setAttribute("d", this.getPathString(this.isNorthSun()));
-    }
-  }
-
-  redrawAll(increment = 15) {
-    this.currDate = new Date(this.currDate.getTime() + increment * 60000);
-    this.redrawPath();
-    this.redrawSun();
-    this.redrawCities();
-    this.redrawThreeHourLines();
-  }
-
-  drawAll() {
-    this.drawSVG();
-    this.createDefs();
-    this.drawLand();
-    this.drawEquator();
-    this.drawParallels();
-    this.drawThreeHourLines();
-    this.drawPath();
-    this.drawSun();
-    this.drawCities();
-  }
-
-  shuffleElements() {
-    const landGroup = this.svg.querySelector("#land-group");
-    const cityLights = this.svg.querySelector("#city-lights");
-    const nightPath = this.svg.querySelector("#nightPath");
-    const equator = this.svg.querySelector("#equator");
-    const sun = this.svg.querySelector("#sun");
-    const sunWrap = this.svg.querySelector("#sun-wrap");
-
-    if (landGroup && nightPath) this.svg.insertBefore(landGroup, nightPath);
-    if (cityLights && nightPath) this.svg.insertBefore(cityLights, nightPath);
-    if (sun && landGroup) this.svg.insertBefore(sun, landGroup);
-    if (sunWrap && landGroup) this.svg.insertBefore(sunWrap, landGroup);
-
-    if (nightPath) {
-      const anchor = nightPath.nextSibling;
-      if (equator) {
-        this.svg.insertBefore(equator, anchor);
-      }
-      this.svg.querySelectorAll(".latitude-line").forEach((latLine) => {
-        this.svg.insertBefore(latLine, anchor);
-      });
-    }
-
-    this.svg.querySelectorAll(".three-hour-line, .three-hour-label-box, .three-hour-label").forEach((el) => {
-      this.svg.appendChild(el);
-    });
-  }
-
-  animate(increment = 0) {
-    if (!this.isAnimating) {
-      this.isAnimating = true;
-      this.animInterval = setInterval(() => {
-        this.redrawAll(increment);
-        document.dispatchEvent(new CustomEvent("update-date-time", { detail: this.currDate }));
-      }, this.options.tickDur);
-    }
-  }
-
-  stop() {
-    this.isAnimating = false;
-    clearInterval(this.animInterval);
-  }
-
-  init() {
-    this.drawAll();
-
-    // Load detailed 50m world map from CDN
-    fetch(this.WORLD_PATHS_URL)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((world) => {
-        if (world) {
-          this.worldData = world;
-          this.drawLand();
-        }
-      })
-      .catch(() => {});
-
-    // Load cities from local ./cities.json
-    this.loadCitiesData();
-
-    this.clockInterval = setInterval(() => {
-      if (this.isAnimating) return;
-      this.currDate = new Date();
-      this.redrawPath();
-      this.redrawSun();
-      this.redrawCities();
-      this.redrawThreeHourLines();
-      document.dispatchEvent(new CustomEvent("update-date-time", { detail: this.currDate }));
-    }, 10000);
-  }
-}
-
-function updateDateTime(date) {
-  const d = date instanceof Date ? date : new Date(date);
-  const timeEl = document.querySelector(".curr-time span");
-  const dateEl = document.querySelector(".curr-date span");
-
-  if (typeof moment !== "undefined" && moment) {
-    if (timeEl) timeEl.textContent = moment(d).format("HH:mm");
-    if (dateEl) dateEl.textContent = moment(d).format("DD MMM");
-    return;
-  }
-
-  if (timeEl) {
-    timeEl.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  }
-  if (dateEl) {
-    dateEl.textContent = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
-  }
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  const svg = document.getElementById("daylight-map") || document.querySelector(".container svg");
-  if (!svg) return;
-
-  const map = new DaylightMap(svg, new Date());
-  map.init();
-  updateDateTime(map.currDate);
-
-  document.addEventListener("update-date-time", () => {
-    updateDateTime(map.currDate);
-  });
-
-  document.querySelectorAll(".toggle-btn").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      el.classList.toggle("active");
-    });
-  });
-
-  document.querySelectorAll(".js-skip").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      map.stop();
-      document.querySelectorAll(".js-animate").forEach((btn) => btn.classList.remove("animating"));
-      const skipMins = parseInt(el.getAttribute("data-skip"), 10) || 0;
-      map.redrawAll(skipMins);
-      updateDateTime(map.currDate);
-    });
-  });
-
-  document.querySelectorAll(".js-animate").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      if (el.classList.contains("animating")) {
-        el.classList.remove("animating");
-        map.stop();
-      } else {
-        el.classList.add("animating");
-        map.animate(10);
-      }
-    });
-  });
-});
+class DaylightMap
+    constructor: (svg, date, options = {}) ->
+        unless SunCalc? and $? and d3?
+            throw new Error "Unmet dependency (requires d3.js, jQuery, SunCalc)"
+        unless svg
+            throw new TypeError "DaylightMap must be instantiated with a valid SVG"
+
+        @options =
+            tickDur: options.tickDur || 400
+            shadowOpacity: options.shadowOpacity || 0.7
+            bgColorLeft: options.bgColorLeft || '#42448A'
+            bgColorRight: options.bgColorRight || '#42448A'
+            lightsColor: options.lightsColor || '#FFBEA0'
+            lightsOpacity: options.lightsOpacity || 1
+            sunOpacity: options.sunOpacity || .4
+            # Unified label options for 12 & 6 marks (12 AM, 6 AM, 12 PM, 6 PM)
+            labelColor12And6: options.labelColor12And6 || '#ffffff'
+            labelFontSize12And6: options.labelFontSize12And6 || '20px'
+            labelFont12And6: options.labelFont12And6 || 'sans-serif'
+            labelBold12And6: options.labelBold12And6 ? false
+            labelOffsetX12And6: options.labelOffsetX12And6 ? 6
+            labelOffsetY12And6: options.labelOffsetY12And6 ? 15
+            labelOpacity12And6: options.labelOpacity12And6 ? 1
+            # Background box options for 12 & 6 labels
+            labelBoxColor12And6: options.labelBoxColor12And6 || '#000000'
+            labelBoxOpacity12And6: options.labelBoxOpacity12And6 ? 0.6
+            labelBoxPaddingX12And6: options.labelBoxPaddingX12And6 ? 6
+            labelBoxPaddingY12And6: options.labelBoxPaddingY12And6 ? 3
+            labelBoxRadius12And6: options.labelBoxRadius12And6 ? 5
+            # Unified label options for 3 & 9 marks (3 AM, 9 AM, 3 PM, 9 PM)
+            labelColor3And9: options.labelColor3And9 || '#ffffff'
+            labelFontSize3And9: options.labelFontSize3And9 || '10px'
+            labelFont3And9: options.labelFont3And9 || 'sans-serif'
+            labelBold3And9: options.labelBold3And9 ? false
+            labelOffsetX3And9: options.labelOffsetX3And9 ? 5
+            labelOffsetY3And9: options.labelOffsetY3And9 ? 8
+            labelOpacity3And9: options.labelOpacity3And9 ? .7
+            # Background box options for 3 & 9 labels
+            labelBoxColor3And9: options.labelBoxColor3And9 || '#000000'
+            labelBoxOpacity3And9: options.labelBoxOpacity3And9 ? 0.5
+            labelBoxPaddingX3And9: options.labelBoxPaddingX3And9 ? 4
+            labelBoxPaddingY3And9: options.labelBoxPaddingY3And9 ? 2
+            labelBoxRadius3And9: options.labelBoxRadius3And9 ? 3
+
+        @PRECISION_LAT = 1
+        @PRECISION_LNG = 10
+
+        # Use dynamic window dimensions to match any screen aspect ratio
+        @MAP_WIDTH = window.innerWidth
+        @MAP_HEIGHT = window.innerHeight
+        @updateScalars()
+
+        @WORLD_PATHS_URL = 'https://unpkg.com/world-atlas@1.1.4/world/50m.json'
+        @CITIES_DATA_URL = 'https://s3-us-west-2.amazonaws.com/s.cdpn.io/215059/cities-200000.json'
+
+        @svg = svg
+        @isAnimating = false
+        @cities = []
+        @animInterval = null
+        @currDate = date || new Date()
+        @worldData = null
+        @citiesData = null
+
+        # Automatic resize listener to scale everything on the fly
+        window.addEventListener 'resize', =>
+            @MAP_WIDTH = window.innerWidth
+            @MAP_HEIGHT = window.innerHeight
+            @updateScalars()
+            @redrawForResize()
+            return
+
+    updateScalars: ->
+        @SCALAR_X = (@MAP_WIDTH / 360)
+        @SCALAR_Y = (@MAP_HEIGHT / 180)
+        @PROJECTION_SCALE = (@MAP_WIDTH / 6.25)
+
+    redrawForResize: ->
+        d3.select(@svg).selectAll("*").remove()
+        @drawAll()
+
+    colorLuminance: (hex, lum = 0) ->
+        c = null
+        i = 0
+        rgb = '#'
+        hex = String(hex).replace(/[^0-9a-f]/gi, '')
+        if hex.length < 6
+            hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2]
+        while i < 3
+            c = parseInt(hex.substr(i * 2, 2), 16)
+            c = Math.round(Math.min(Math.max(0, c + c * lum), 255)).toString(16)
+            rgb += ('00' + c).substr(c.length)
+            i++
+        return rgb
+
+    isDaylight: (obj) ->
+        return obj.altitude > 0
+
+    isNorthSun: ->
+        return @isDaylight(SunCalc.getPosition(@currDate, 90, 0))
+
+    getSunriseSunsetLatitude: (lng, northSun) ->
+        if northSun
+            startLat = -90
+            endLat = 90
+            delta = @PRECISION_LAT
+        else
+            startLat = 90
+            endLat = -90
+            delta = -(@PRECISION_LAT)
+
+        lat = startLat
+        while lat isnt endLat
+            if @isDaylight(SunCalc.getPosition(@currDate, lat, lng))
+                return lat
+            lat += delta
+        return lat
+
+    getAllSunPositionsAtLng: (lng) ->
+        lat = -90
+        peak = 0
+        result = []
+        while lat < 90
+            alt = SunCalc.getPosition(@currDate, lat, lng).altitude
+            if alt > peak
+                peak = alt
+                result = [peak, lat]
+            lat += @PRECISION_LNG
+        return result
+
+    getSunLatLng: ->
+        lng = -180
+        peak = 0
+        result = [0, 0]
+        while lng < 180
+            alt = @getAllSunPositionsAtLng(lng)
+            if alt[0] > peak
+                peak = alt[0]
+                result = [alt[1], lng]
+            lng += @PRECISION_LAT
+        return { lat: result[0], lng: result[1] }
+
+    getSunPosition: ->
+        latLng = @getSunLatLng()
+        return @coordToXY([latLng.lat, latLng.lng])
+
+    wrapLongitude: (lng) ->
+        wrapped = ((lng + 180) % 360 + 360) % 360 - 180
+        return wrapped
+
+    # Returns hour12 (1..12) and formatted label ("12 AM", "3 PM", etc.) relative to 12:00 solar noon
+    getSolarHourInfo: (offsetHours) ->
+        hour24 = (((12 + offsetHours) % 24) + 24) % 24
+        period = if hour24 < 12 then 'AM' else 'PM'
+        hour12 = hour24 % 12
+        hour12 = 12 if hour12 is 0
+        return
+            hour12: hour12
+            isMajor: (hour12 is 12 or hour12 is 6)
+            label: "#{hour12} #{period}"
+
+    getLabelGroupStyle: (isMajor) ->
+        if isMajor
+            color: @options.labelColor12And6
+            fontSize: @options.labelFontSize12And6
+            fontFamily: @options.labelFont12And6
+            fontWeight: (if @options.labelBold12And6 then 'bold' else 'normal')
+            offsetX: @options.labelOffsetX12And6
+            offsetY: @options.labelOffsetY12And6
+            opacity: @options.labelOpacity12And6
+            boxColor: @options.labelBoxColor12And6
+            boxOpacity: @options.labelBoxOpacity12And6
+            boxPadX: @options.labelBoxPaddingX12And6
+            boxPadY: @options.labelBoxPaddingY12And6
+            boxRadius: @options.labelBoxRadius12And6
+        else
+            color: @options.labelColor3And9
+            fontSize: @options.labelFontSize3And9
+            fontFamily: @options.labelFont3And9
+            fontWeight: (if @options.labelBold3And9 then 'bold' else 'normal')
+            offsetX: @options.labelOffsetX3And9
+            offsetY: @options.labelOffsetY3And9
+            opacity: @options.labelOpacity3And9
+            boxColor: @options.labelBoxColor3And9
+            boxOpacity: @options.labelBoxOpacity3And9
+            boxPadX: @options.labelBoxPaddingX3And9
+            boxPadY: @options.labelBoxPaddingY3And9
+            boxRadius: @options.labelBoxRadius3And9
+
+    getLabelPosition: (mark) ->
+        style = @getLabelGroupStyle(mark.isMajor)
+        return ({ x: mark.x + style.offsetX, y: mark.midY + style.offsetY })
+
+    getLabelBoxRect: (labelEl, pos, isMajor) ->
+        style = @getLabelGroupStyle(isMajor)
+        bbox = { width: 0, height: 0 }
+        try
+            node = if labelEl?.node? then labelEl.node() else labelEl
+            if node?.getBBox?
+                bbox = node.getBBox()
+        fontPx = parseFloat(style.fontSize) || (if isMajor then 20 else 10)
+        textWidth = if bbox.width > 0 then bbox.width else (fontPx * 2.8)
+        textHeight = if bbox.height > 0 then bbox.height else (fontPx * 1.15)
+        width = textWidth + style.boxPadX * 2
+        height = textHeight + style.boxPadY * 2
+        x = pos.x - style.boxPadX
+        y = pos.y - (textHeight * 0.5) - style.boxPadY
+        return { x: x, y: y, width: width, height: height }
+
+    applyLabelBoxStyle: (boxSelection, isMajor) ->
+        style = @getLabelGroupStyle(isMajor)
+        boxSelection
+            .attr('fill', style.boxColor)
+            .attr('fill-opacity', style.boxOpacity)
+            .attr('rx', style.boxRadius)
+            .attr('ry', style.boxRadius)
+            .attr('pointer-events', 'none')
+
+    getAllSunriseSunsetCoords: (northSun) ->
+        lng = -180
+        coords = []
+        while lng < 180
+            coords.push([@getSunriseSunsetLatitude(lng, northSun), lng])
+            lng += @PRECISION_LNG
+
+        coords.push([@getSunriseSunsetLatitude(180, northSun), 180])
+        return coords
+
+    lineFunction: d3.svg.line().x((d) -> d.x).y((d) -> d.y).interpolate('basis')
+
+    coordToXY: (coord) ->
+        x = (coord[1] + 180) * @SCALAR_X
+        y = @MAP_HEIGHT - (coord[0] + 90) * @SCALAR_Y
+        return { x: x, y: y }
+
+    getCityOpacity: (coord) ->
+        if SunCalc.getPosition(@currDate, coord[0], coord[1]).altitude > 0
+            return 0
+        return 1
+
+    getCityRadius: (population) ->
+        if population < 100000
+            return 0.2
+        else if population < 500000
+            return 0.4
+        else if population < 1000000
+            return 0.6
+        else if population < 5000000
+            return 0.8
+        else if population < 10000000
+            return 1
+        else
+            return 1.2
+
+    getPath: (northSun) ->
+        path = []
+        coords = @getAllSunriseSunsetCoords(northSun)
+        coords.forEach (val) =>
+            path.push(@coordToXY(val))
+        return path
+
+    getPathString: (northSun) ->
+        unless northSun then yStart = 0 else yStart = @MAP_HEIGHT
+        pathStr = "M 0 #{yStart}"
+        path = @getPath(northSun)
+        pathStr += @lineFunction(path)
+
+        pathStr += " L #{@MAP_WIDTH}, #{yStart} "
+        pathStr += " L 0, #{yStart} "
+        return pathStr
+
+    createDefs: ->
+        d3.select(@svg)
+            .append('defs')
+            .append('linearGradient')
+            .attr('id', 'gradient')
+            .attr('x1', '0%')
+            .attr('y1', '0%')
+            .attr('x2', '100%')
+            .attr('y2', '0%')
+
+        d3.select('#gradient')
+            .append('stop')
+            .attr('offset', '0%')
+            .attr('stop-color', @options.bgColorLeft)
+
+        d3.select('#gradient')
+            .append('stop')
+            .attr('offset', '100%')
+            .attr('stop-color', @options.bgColorRight)
+
+        d3.select(@svg)
+            .select('defs')
+            .append('linearGradient')
+            .attr('id', 'landGradient')
+            .attr('x1', '0%')
+            .attr('y1', '0%')
+            .attr('x2', '100%')
+            .attr('y2', '0%')
+
+        d3.select('#landGradient')
+            .append('stop')
+            .attr('offset', '0%')
+            .attr('stop-color', @colorLuminance(@options.bgColorLeft, -0.5))
+
+        d3.select('#landGradient')
+            .append('stop')
+            .attr('offset', '100%')
+            .attr('stop-color', @colorLuminance(@options.bgColorRight, -0.5))
+
+        d3.select(@svg)
+            .select('defs')
+            .append('radialGradient')
+            .attr('id', 'radialGradient')
+
+        # Smooth multi-stop falloff to eliminate the harsh outer ring edge
+        stops = [
+            { offset: '0%', opacity: @options.sunOpacity },
+            { offset: '40%', opacity: @options.sunOpacity * 0.6 },
+            { offset: '60%', opacity: @options.sunOpacity * 0.3 },
+            { offset: '80%', opacity: @options.sunOpacity * 0.08 },
+            { offset: '100%', opacity: 0 }
+        ]
+
+        stops.forEach (s) =>
+            d3.select('#radialGradient')
+                .append('stop')
+                .attr('offset', s.offset)
+                .attr('stop-opacity', s.opacity)
+                .attr('stop-color', 'rgb(255, 255, 150)')
+
+    drawSVG: ->
+        d3.select(@svg)
+            .attr('width', @MAP_WIDTH)
+            .attr('height', @MAP_HEIGHT)
+            .attr('viewBox', "0 0 #{@MAP_WIDTH} #{@MAP_HEIGHT}")
+            .append('rect')
+            .attr('width', @MAP_WIDTH)
+            .attr('height', @MAP_HEIGHT)
+            .attr('fill', "url(#gradient)")
+
+    drawSun: ->
+        xy = @getSunPosition()
+        wrapX = if xy.x < 200 then xy.x + @MAP_WIDTH else (if xy.x > @MAP_WIDTH - 200 then xy.x - @MAP_WIDTH else -9999)
+        wrapOpacity = if wrapX is -9999 then 0 else 1
+
+        # Primary sun
+        d3.select(@svg)
+            .append('circle')
+            .attr('cx', xy.x)
+            .attr('cy', xy.y)
+            .attr('id', 'sun')
+            .attr('r', 200)
+            .attr('opacity', 1)
+            .attr('fill', 'url(#radialGradient)')
+
+        # Wrapped clone sun for edge-crossing
+        d3.select(@svg)
+            .append('circle')
+            .attr('cx', if wrapX is -9999 then xy.x else wrapX)
+            .attr('cy', xy.y)
+            .attr('id', 'sun-wrap')
+            .attr('r', 200)
+            .attr('opacity', wrapOpacity)
+            .attr('fill', 'url(#radialGradient)')
+
+    drawPath: ->
+        path = @getPathString(@isNorthSun())
+        d3.select(@svg)
+            .append('path')
+            .attr('id', 'nightPath')
+            .attr('fill', "rgb(0,0,0)")
+            .attr('fill-opacity', @options.shadowOpacity)
+            .attr('d', path)
+
+    drawEquator: ->
+        startPoint = @coordToXY([0, -180])
+        endPoint = @coordToXY([0, 180])
+
+        d3.select(@svg)
+            .append('line')
+            .attr('id', 'equator')
+            .attr('x1', startPoint.x)
+            .attr('y1', startPoint.y)
+            .attr('x2', endPoint.x)
+            .attr('y2', endPoint.y)
+            .attr('stroke', '#ffffff')
+            .attr('stroke-opacity', 0.3)
+            .attr('stroke-width', 1)
+
+    drawParallels: ->
+        parallels = [
+            { lat: 23.5, id: 'tropic-cancer' },
+            { lat: -23.5, id: 'tropic-capricorn' },
+            { lat: 66.5, id: 'arctic-circle' },
+            { lat: -66.5, id: 'antarctic-circle' }
+        ]
+
+        parallels.forEach (p) =>
+            startPoint = @coordToXY([p.lat, -180])
+            endPoint = @coordToXY([p.lat, 180])
+
+            d3.select(@svg)
+                .append('line')
+                .attr('id', p.id)
+                .attr('class', 'latitude-line')
+                .attr('x1', startPoint.x)
+                .attr('y1', startPoint.y)
+                .attr('x2', endPoint.x)
+                .attr('y2', endPoint.y)
+                .attr('stroke', '#ffffff')
+                .attr('stroke-opacity', 0.2)
+                .attr('stroke-width', 1)
+                .attr('stroke-dasharray', '2, 4')
+
+    # 8 solar 3-hour marks (every 45° of longitude) anchored to the sun's current longitude
+    getThreeHourMarks: ->
+        sunLng = @getSunLatLng().lng
+        marks = []
+        midY = @MAP_HEIGHT / 2
+        i = 0
+        while i < 8
+            offsetDeg = (i - 4) * 45
+            offsetHours = offsetDeg / 15
+            hourInfo = @getSolarHourInfo(offsetHours)
+            lng = @wrapLongitude(sunLng + offsetDeg)
+            topPoint = @coordToXY([90, lng])
+            bottomPoint = @coordToXY([-90, lng])
+            marks.push
+                index: i
+                offsetHours: offsetHours
+                hour12: hourInfo.hour12
+                isMajor: hourInfo.isMajor
+                label: hourInfo.label
+                lng: lng
+                id: "hour-line-#{i}"
+                boxId: "hour-label-box-#{i}"
+                labelId: "hour-label-#{i}"
+                x: topPoint.x
+                y1: topPoint.y
+                y2: bottomPoint.y
+                midY: midY
+            i++
+        return marks
+
+    applyLineStyle: (selection, isMajor) ->
+        selection
+            .attr('stroke', '#ff0000')
+            .attr('stroke-opacity', 0.5)
+            .attr('stroke-width', if isMajor then 2 else 2)
+            .attr('stroke-dasharray', if isMajor then null else '2, 4')
+
+    applyLabelStyle: (selection, isMajor) ->
+        style = @getLabelGroupStyle(isMajor)
+        selection
+            .attr('fill', style.color)
+            .attr('fill-opacity', style.opacity)
+            .attr('font-size', style.fontSize)
+            .attr('font-family', style.fontFamily)
+            .attr('font-weight', style.fontWeight)
+            .attr('pointer-events', 'none')
+
+    drawThreeHourLines: ->
+        marks = @getThreeHourMarks()
+
+        marks.forEach (m) =>
+            lineEl = d3.select(@svg)
+                .append('line')
+                .attr('id', m.id)
+                .attr('class', 'three-hour-line')
+                .attr('data-solar-offset', m.offsetHours)
+                .attr('x1', m.x)
+                .attr('y1', m.y1)
+                .attr('x2', m.x)
+                .attr('y2', m.y2)
+
+            @applyLineStyle(lineEl, m.isMajor)
+
+            pos = @getLabelPosition(m)
+            boxEl = d3.select(@svg)
+                .append('rect')
+                .attr('id', m.boxId)
+                .attr('class', 'three-hour-label-box')
+            @applyLabelBoxStyle(boxEl, m.isMajor)
+
+            labelEl = d3.select(@svg)
+                .append('text')
+                .attr('id', m.labelId)
+                .attr('class', 'three-hour-label')
+                .attr('x', pos.x)
+                .attr('y', pos.y)
+                .attr('dy', '0.35em')
+                .text(m.label)
+
+            @applyLabelStyle(labelEl, m.isMajor)
+
+            rect = @getLabelBoxRect(labelEl, pos, m.isMajor)
+            boxEl
+                .attr('x', rect.x)
+                .attr('y', rect.y)
+                .attr('width', rect.width)
+                .attr('height', rect.height)
+
+        @shuffleElements()
+
+    redrawThreeHourLines: (animate = false) ->
+        lines = d3.select(@svg).selectAll('.three-hour-line')
+        labels = d3.select(@svg).selectAll('.three-hour-label')
+        if lines.empty() or lines[0].length isnt 8 or labels.empty() or labels[0].length isnt 8
+            d3.select(@svg).selectAll('.three-hour-line, .three-hour-label-box, .three-hour-label').remove()
+            @drawThreeHourLines()
+            return
+
+        marks = @getThreeHourMarks()
+        marks.forEach (m) =>
+            el = d3.select("##{m.id}")
+            labelEl = d3.select("##{m.labelId}")
+            if el.empty() or labelEl.empty()
+                d3.select(@svg).selectAll('.three-hour-line, .three-hour-label-box, .three-hour-label').remove()
+                @drawThreeHourLines()
+                return
+
+            @applyLineStyle(el, m.isMajor)
+            @applyLabelStyle(labelEl, m.isMajor)
+
+            curX = parseFloat(el.attr('x1'))
+            wrappedJump = Math.abs(m.x - curX) > (@MAP_WIDTH * 0.5)
+
+            pos = @getLabelPosition(m)
+            labelEl.text(m.label)
+
+            boxEl = d3.select("##{m.boxId}")
+            if boxEl.empty()
+                boxEl = d3.select(@svg)
+                    .append('rect')
+                    .attr('id', m.boxId)
+                    .attr('class', 'three-hour-label-box')
+            @applyLabelBoxStyle(boxEl, m.isMajor)
+            rect = @getLabelBoxRect(labelEl, pos, m.isMajor)
+
+            if animate and not wrappedJump
+                el.transition()
+                    .duration(@options.tickDur)
+                    .ease('linear')
+                    .attr('x1', m.x)
+                    .attr('y1', m.y1)
+                    .attr('x2', m.x)
+                    .attr('y2', m.y2)
+
+                labelEl.transition()
+                    .duration(@options.tickDur)
+                    .ease('linear')
+                    .attr('x', pos.x)
+                    .attr('y', pos.y)
+
+                boxEl.transition()
+                    .duration(@options.tickDur)
+                    .ease('linear')
+                    .attr('x', rect.x)
+                    .attr('y', rect.y)
+                    .attr('width', rect.width)
+                    .attr('height', rect.height)
+            else
+                el.interrupt()
+                    .attr('x1', m.x)
+                    .attr('y1', m.y1)
+                    .attr('x2', m.x)
+                    .attr('y2', m.y2)
+
+                labelEl.interrupt()
+                    .attr('x', pos.x)
+                    .attr('y', pos.y)
+
+                boxEl.interrupt()
+                    .attr('x', rect.x)
+                    .attr('y', rect.y)
+                    .attr('width', rect.width)
+                    .attr('height', rect.height)
+
+        @shuffleElements()
+
+    drawLand: ->
+        renderLand = (data) =>
+            baseHeight = @MAP_WIDTH / 2
+            projection = d3.geo.equirectangular()
+                .scale(@PROJECTION_SCALE)
+                .translate([@MAP_WIDTH / 2, baseHeight / 2])
+                .precision(0.1)
+
+            worldPath = d3.geo.path().projection(projection)
+
+            scaleY = @MAP_HEIGHT / baseHeight
+
+            d3.select(@svg)
+                .append('g')
+                .attr('id', 'land-group')
+                .attr('transform', "scale(1, #{scaleY})")
+                .append('path')
+                .attr('id', 'land')
+                .attr('fill', 'url(#landGradient)')
+                .datum(topojson.feature(data, data.objects.land))
+                .attr('d', worldPath)
+
+            @shuffleElements()
+
+        if @worldData
+            renderLand(@worldData)
+        else
+            $.get @WORLD_PATHS_URL, (data) =>
+                @worldData = data
+                renderLand(data)
+
+    drawCities: ->
+        renderCities = (data) =>
+            @cities = []
+            data.forEach (val, i) =>
+                coords = [parseFloat(val[2]), parseFloat(val[3])]
+                xy = @coordToXY(coords)
+                id = "city#{i}"
+                opacity = @getCityOpacity(coords)
+                radius = @getCityRadius(val[0])
+
+                d3.select(@svg)
+                    .append('circle')
+                    .attr('cx', xy.x)
+                    .attr('cy', xy.y)
+                    .attr('id', id)
+                    .attr('r', radius)
+                    .attr('opacity', opacity * @options.lightsOpacity)
+                    .attr('fill', @options.lightsColor)
+
+                @cities.push
+                    title: val[1]
+                    country: val[5]
+                    latlng: coords
+                    xy: xy
+                    population: parseInt(val[0])
+                    id: id
+                    opacity: opacity
+
+            @shuffleElements()
+
+        if @citiesData
+            renderCities(@citiesData)
+        else
+            $.get @CITIES_DATA_URL, (data) =>
+                @citiesData = data
+                renderCities(data)
+
+    searchCities: (str) ->
+        cities = _.filter(@cities, (val) -> (val.title.toLowerCase().indexOf(str) is 0))
+        cities = _.sortBy(cities, (val) -> val.population)
+        cities.reverse()
+
+    redrawSun: (animate) ->
+        xy = @getSunPosition()
+        curX = parseInt(d3.select("#sun").attr('cx')) || xy.x
+
+        wrapX = if xy.x < 200 then xy.x + @MAP_WIDTH else (if xy.x > @MAP_WIDTH - 200 then xy.x - @MAP_WIDTH else -9999)
+        wrapOpacity = if wrapX is -9999 then 0 else 1
+
+        # Animate or jump primary sun
+        if animate and ((Math.abs(xy.x - curX)) < (@MAP_WIDTH * 0.8))
+            d3.select("#sun")
+                .transition()
+                .duration(@options.tickDur)
+                .ease('linear')
+                .attr('cx', xy.x)
+                .attr('cy', xy.y)
+        else
+            d3.select("#sun")
+                .attr('cx', xy.x)
+                .attr('cy', xy.y)
+
+        # Animate or update wrapped sun clone
+        wrapEl = d3.select("#sun-wrap")
+        curWrapX = parseInt(wrapEl.attr('cx')) || (if wrapX is -9999 then xy.x else wrapX)
+
+        if animate and wrapX isnt -9999 and ((Math.abs(wrapX - curWrapX)) < (@MAP_WIDTH * 0.8))
+            wrapEl.transition()
+                .duration(@options.tickDur)
+                .ease('linear')
+                .attr('cx', wrapX)
+                .attr('cy', xy.y)
+                .attr('opacity', wrapOpacity)
+        else
+            wrapEl.attr('cx', if wrapX is -9999 then xy.x else wrapX)
+                .attr('cy', xy.y)
+                .attr('opacity', wrapOpacity)
+
+    redrawCities: ->
+        @cities.forEach (val, i) =>
+            opacity = @getCityOpacity(val.latlng)
+            if val.opacity isnt opacity
+                @cities[i].opacity = opacity
+                d3.select("##{val.id}")
+                    .transition()
+                    .duration(@options.tickDur * 2)
+                    .attr('opacity', @options.lightsOpacity * opacity)
+
+    redrawPath: (animate) ->
+        path = @getPathString(@isNorthSun(@currDate))
+        nightPath = d3.select('#nightPath')
+        if animate
+            nightPath.transition()
+                .duration(@options.tickDur)
+                .ease('linear')
+                .attr('d', path)
+        else
+            nightPath.attr('d', path)
+
+    redrawAll: (increment = 15, animate = true) ->
+        @currDate.setMinutes(@currDate.getMinutes() + increment)
+        @redrawPath(animate)
+        @redrawSun(animate)
+        @redrawCities()
+        @redrawThreeHourLines(animate)
+
+    drawAll: ->
+        @drawSVG()
+        @createDefs()
+        @drawLand()
+        @drawEquator()
+        @drawParallels()
+        @drawThreeHourLines()
+        @drawPath()
+        @drawSun()
+        @drawCities()
+
+    shuffleElements: ->
+        $('#land-group').insertBefore('#nightPath')
+        $('#equator').insertBefore('#nightPath')
+        $('.latitude-line').insertBefore('#nightPath')
+        $('#sun').insertBefore('#land-group')
+        $('#sun-wrap').insertBefore('#land-group')
+        $('.three-hour-line').appendTo(@svg)
+        $('.three-hour-label-box').appendTo(@svg)
+        $('.three-hour-label').appendTo(@svg)
+
+    animate: (increment = 0) ->
+        unless @isAnimating
+            @isAnimating = true
+            @animInterval = setInterval =>
+                @redrawAll(increment)
+                $(document).trigger('update-date-time', @currDate)
+            , @options.tickDur
+
+    stop: ->
+        @isAnimating = false
+        clearInterval @animInterval
+
+    init: ->
+        @drawAll()
+
+        # Keep time perfectly synced to the actual system clock
+        setInterval =>
+            return if @isAnimating
+
+            # Sync directly with real system time instead of mutating blindly
+            @currDate = new Date()
+
+            # Redraw without animation to snap to the current minute
+            @redrawPath(false)
+            @redrawSun(false)
+            @redrawCities()
+            @redrawThreeHourLines(false)
+
+            $(document).trigger('update-date-time', @currDate)
+        , 10000 # Check every 10 seconds (or 1000ms for exact minute changes)
+
+updateDateTime = (date) ->
+    $('.curr-time').find('span').html(moment(date).format("HH:mm"))
+    $('.curr-date').find('span').text(moment(date).format("DD MMM"))
+
+
+$(document).ready ->
+    svg = document.getElementById('daylight-map')
+    map = new DaylightMap(svg, new Date())
+    map.init()
+
+    updateDateTime(map.currDate)
+
+    $(document).on 'update-date-time', (date) ->
+        updateDateTime(map.currDate)
+
+    $('.toggle-btn').on 'click', (e) ->
+        e.preventDefault()
+        $el = $(this)
+        $el.toggleClass 'active'
+
+    $('.js-skip').on 'click', (e) ->
+        e.preventDefault()
+        $el = $(this)
+        animate = false
+        map.stop()
+        $('.js-animate').removeClass 'animating'
+
+        if $el.attr('data-animate') then animate = true
+        map.redrawAll(parseInt($(this).attr('data-skip')), animate)
+        updateDateTime(map.currDate)
+
+    $('.js-animate').on 'click', (e) ->
+        $el = $(this)
+        e.preventDefault()
+        if $el.hasClass 'animating'
+            $el.removeClass 'animating'
+            map.stop()
+        else
+            $el.addClass 'animating'
+            map.animate(10)
