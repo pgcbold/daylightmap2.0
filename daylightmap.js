@@ -13,7 +13,7 @@ class DaylightMap {
       lightsOpacity: options.lightsOpacity != null ? options.lightsOpacity : 1,
       sunOpacity: options.sunOpacity != null ? options.sunOpacity : 0.4,
       minCityPopulation: options.minCityPopulation != null ? options.minCityPopulation : 50000,
-      citiesDataUrl: options.citiesDataUrl || "https://cdn.jsdelivr.net/npm/all-the-cities@3.1.0/cities.json",
+      citiesDataUrl: options.citiesDataUrl || "./cities.json",
       // Unified label options for 12 & 6 marks (12 AM, 6 AM, 12 PM, 6 PM)
       labelColor12And6: options.labelColor12And6 || "#ffffff",
       labelFontSize12And6: options.labelFontSize12And6 || "20px",
@@ -52,7 +52,7 @@ class DaylightMap {
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    // Reliable CDN world topology + external GeoNames cities dataset
+    // Reliable CDN world topology + local repository cities.json dataset
     this.WORLD_PATHS_URL = "https://cdn.jsdelivr.net/npm/world-atlas@1.1.4/world/50m.json";
     this.CITIES_DATA_URL = this.options.citiesDataUrl;
     this.SVG_NS = "http://www.w3.org/2000/svg";
@@ -289,7 +289,6 @@ class DaylightMap {
     };
   }
 
-  // Smooth cubic Bézier spline path string from sampled terminator points
   buildSmoothPathString(points) {
     if (!points || points.length === 0) return "";
     if (points.length === 1) return ` L ${points[0].x.toFixed(2)},${points[0].y.toFixed(2)}`;
@@ -561,7 +560,6 @@ class DaylightMap {
       if (!ring || !ring.length) return "";
       let d = "";
       for (let i = 0; i < ring.length; i++) {
-        // Avoid horizontal wrap-around streaks across the antimeridian
         if (i > 0 && Math.abs(ring[i][0] - ring[i - 1][0]) > 180) {
           const [x, y] = coordsToXY(ring[i]);
           d += ` M ${x.toFixed(2)},${y.toFixed(2)}`;
@@ -646,7 +644,9 @@ class DaylightMap {
 
   normalizeExternalCities(raw) {
     const minPop = this.options.minCityPopulation;
-    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.cities) ? raw.cities : []);
+    const list = Array.isArray(raw)
+      ? raw
+      : (raw && Array.isArray(raw.cities) ? raw.cities : (raw && Array.isArray(raw.data) ? raw.data : []));
     const normalized = [];
 
     for (let i = 0; i < list.length; i++) {
@@ -675,7 +675,7 @@ class DaylightMap {
       if (Number.isNaN(lat) || Number.isNaN(lng)) continue;
 
       const name = item.name || item.city || item.city_ascii || "";
-      const admin = item.adminCode || item.admin1 || item.admin_name || "";
+      const admin = item.adminCode || item.admin1 || item.admin_name || item.state || "";
       const country = item.country || item.iso2 || "";
       normalized.push([pop, name, lat, lng, admin, country]);
     }
@@ -686,8 +686,10 @@ class DaylightMap {
 
   async loadCitiesData() {
     try {
-      const res = await fetch(this.CITIES_DATA_URL);
-      if (!res.ok) return;
+      const res = await fetch(this.CITIES_DATA_URL, { cache: "no-store" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} loading ${this.CITIES_DATA_URL}`);
+      }
       const payload = await res.json();
       const filtered = this.normalizeExternalCities(payload);
       if (filtered.length > 0) {
@@ -695,7 +697,7 @@ class DaylightMap {
         this.drawCities();
       }
     } catch (e) {
-      // Ignore fetch failures if offline
+      console.warn("Could not load local cities data:", e);
     }
   }
 
@@ -733,6 +735,7 @@ class DaylightMap {
 
       this.cities.push({
         title: val[1],
+        admin: val[4],
         country: val[5],
         latlng: coords,
         xy,
@@ -816,16 +819,17 @@ class DaylightMap {
 
   shuffleElements() {
     const landGroup = this.svg.querySelector("#land-group");
+    const cityLights = this.svg.querySelector("#city-lights");
     const nightPath = this.svg.querySelector("#nightPath");
     const equator = this.svg.querySelector("#equator");
     const sun = this.svg.querySelector("#sun");
     const sunWrap = this.svg.querySelector("#sun-wrap");
 
     if (landGroup && nightPath) this.svg.insertBefore(landGroup, nightPath);
+    if (cityLights && nightPath) this.svg.insertBefore(cityLights, nightPath);
     if (sun && landGroup) this.svg.insertBefore(sun, landGroup);
     if (sunWrap && landGroup) this.svg.insertBefore(sunWrap, landGroup);
 
-    // Place equator and tropic/polar parallels above nightPath, below red 3-hour lines
     if (nightPath) {
       const anchor = nightPath.nextSibling;
       if (equator) {
@@ -870,7 +874,7 @@ class DaylightMap {
       })
       .catch(() => {});
 
-    // Load all world cities over 50,000 population from external dataset
+    // Load cities from local ./cities.json
     this.loadCitiesData();
 
     this.clockInterval = setInterval(() => {
