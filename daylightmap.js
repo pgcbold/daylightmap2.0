@@ -12,6 +12,8 @@ class DaylightMap {
       lightsColor: options.lightsColor || "#FFBEA0",
       lightsOpacity: options.lightsOpacity != null ? options.lightsOpacity : 1,
       sunOpacity: options.sunOpacity != null ? options.sunOpacity : 0.4,
+      minCityPopulation: options.minCityPopulation != null ? options.minCityPopulation : 50000,
+      citiesDataUrl: options.citiesDataUrl || "https://cdn.jsdelivr.net/npm/all-the-cities@3.1.0/cities.json",
       // Unified label options for 12 & 6 marks (12 AM, 6 AM, 12 PM, 6 PM)
       labelColor12And6: options.labelColor12And6 || "#ffffff",
       labelFontSize12And6: options.labelFontSize12And6 || "20px",
@@ -42,16 +44,17 @@ class DaylightMap {
       labelBoxRadius3And9: options.labelBoxRadius3And9 != null ? options.labelBoxRadius3And9 : 3
     };
 
-    this.PRECISION_LAT = 1;
-    this.PRECISION_LNG = 10;
+    // Finer sampling steps for smoother shadow terminator curves
+    this.PRECISION_LAT = options.precisionLat || 0.25;
+    this.PRECISION_LNG = options.precisionLng || 2;
 
     this.MAP_WIDTH = window.innerWidth || document.documentElement.clientWidth || 1200;
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    // Reliable CDN world topology + optional local/fallback cities
+    // Reliable CDN world topology + external GeoNames cities dataset
     this.WORLD_PATHS_URL = "https://cdn.jsdelivr.net/npm/world-atlas@1.1.4/world/50m.json";
-    this.CITIES_DATA_URL = "./cities-200000.json";
+    this.CITIES_DATA_URL = this.options.citiesDataUrl;
     this.SVG_NS = "http://www.w3.org/2000/svg";
 
     this.svg = svg;
@@ -61,7 +64,7 @@ class DaylightMap {
     this.clockInterval = null;
     this.currDate = date || new Date();
     this.worldData = null;
-    this.citiesData = this.getBuiltInCitiesArray();
+    this.citiesData = [];
 
     window.addEventListener("resize", () => {
       const w = window.innerWidth || document.documentElement.clientWidth;
@@ -149,13 +152,13 @@ class DaylightMap {
     const endLat = northSun ? 90 : -90;
     const delta = northSun ? this.PRECISION_LAT : -this.PRECISION_LAT;
     let lat = startLat;
-    while (lat !== endLat) {
+    while ((delta > 0 && lat <= endLat) || (delta < 0 && lat >= endLat)) {
       if (this.isDaylight(this.getSunPositionObj(this.currDate, lat, lng))) {
         return lat;
       }
       lat += delta;
     }
-    return lat;
+    return endLat;
   }
 
   getAllSunPositionsAtLng(lng) {
@@ -271,11 +274,9 @@ class DaylightMap {
   }
 
   getAllSunriseSunsetCoords(northSun) {
-    let lng = -180;
     const coords = [];
-    while (lng < 180) {
+    for (let lng = -180; lng < 180; lng += this.PRECISION_LNG) {
       coords.push([this.getSunriseSunsetLatitude(lng, northSun), lng]);
-      lng += this.PRECISION_LNG;
     }
     coords.push([this.getSunriseSunsetLatitude(180, northSun), 180]);
     return coords;
@@ -288,7 +289,7 @@ class DaylightMap {
     };
   }
 
-  // Smooth basis spline path string without requiring D3 v3
+  // Smooth cubic Bézier spline path string from sampled terminator points
   buildSmoothPathString(points) {
     if (!points || points.length === 0) return "";
     if (points.length === 1) return ` L ${points[0].x.toFixed(2)},${points[0].y.toFixed(2)}`;
@@ -635,7 +636,7 @@ class DaylightMap {
   }
 
   getCityRadius(population) {
-    if (population < 100000) return 0.2;
+    if (population < 100000) return 0.25;
     if (population < 500000) return 0.4;
     if (population < 1000000) return 0.6;
     if (population < 5000000) return 0.8;
@@ -643,88 +644,107 @@ class DaylightMap {
     return 1.2;
   }
 
-  getBuiltInCitiesArray() {
-    const list = [
-      [8800000, "New York", 40.71, -74.01, "", "US"],
-      [3900000, "Los Angeles", 34.05, -118.24, "", "US"],
-      [2700000, "Chicago", 41.88, -87.63, "", "US"],
-      [2300000, "Houston", 29.76, -95.37, "", "US"],
-      [700000, "Washington", 38.90, -77.04, "", "US"],
-      [2900000, "Toronto", 43.65, -79.38, "", "CA"],
-      [9200000, "Mexico City", 19.43, -99.13, "", "MX"],
-      [12300000, "Sao Paulo", -23.55, -46.63, "", "BR"],
-      [3100000, "Buenos Aires", -34.60, -58.38, "", "AR"],
-      [9700000, "Lima", -12.05, -77.04, "", "PE"],
-      [7400000, "Bogota", 4.71, -74.07, "", "CO"],
-      [8900000, "London", 51.51, -0.13, "", "GB"],
-      [2100000, "Paris", 48.86, 2.35, "", "FR"],
-      [3600000, "Berlin", 52.52, 13.40, "", "DE"],
-      [3200000, "Madrid", 40.42, -3.70, "", "ES"],
-      [2800000, "Rome", 41.90, 12.50, "", "IT"],
-      [12500000, "Moscow", 55.76, 37.62, "", "RU"],
-      [15400000, "Istanbul", 41.01, 28.98, "", "TR"],
-      [9500000, "Cairo", 30.04, 31.24, "", "EG"],
-      [14800000, "Lagos", 6.52, 3.38, "", "NG"],
-      [5600000, "Johannesburg", -26.20, 28.05, "", "ZA"],
-      [4400000, "Nairobi", -1.29, 36.82, "", "KE"],
-      [3300000, "Dubai", 25.20, 55.27, "", "AE"],
-      [7600000, "Riyadh", 24.71, 46.68, "", "SA"],
-      [8700000, "Tehran", 35.69, 51.39, "", "IR"],
-      [12400000, "Mumbai", 19.08, 72.88, "", "IN"],
-      [16700000, "Delhi", 28.61, 77.21, "", "IN"],
-      [8400000, "Bengaluru", 12.97, 77.59, "", "IN"],
-      [4500000, "Kolkata", 22.57, 88.36, "", "IN"],
-      [10500000, "Bangkok", 13.76, 100.50, "", "TH"],
-      [5700000, "Singapore", 1.35, 103.82, "", "SG"],
-      [10500000, "Jakarta", -6.21, 106.85, "", "ID"],
-      [13400000, "Manila", 14.60, 120.98, "", "PH"],
-      [7500000, "Hong Kong", 22.32, 114.17, "", "HK"],
-      [24200000, "Shanghai", 31.23, 121.47, "", "CN"],
-      [21500000, "Beijing", 39.90, 116.41, "", "CN"],
-      [9700000, "Seoul", 37.57, 126.98, "", "KR"],
-      [13900000, "Tokyo", 35.68, 139.65, "", "JP"],
-      [5300000, "Sydney", -33.87, 151.21, "", "AU"],
-      [5000000, "Melbourne", -37.81, 144.96, "", "AU"],
-      [1600000, "Auckland", -36.85, 174.76, "", "NZ"]
-    ];
-    return list;
+  normalizeExternalCities(raw) {
+    const minPop = this.options.minCityPopulation;
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.cities) ? raw.cities : []);
+    const normalized = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item) continue;
+
+      if (Array.isArray(item)) {
+        const pop = parseInt(item[0], 10) || 0;
+        const lat = parseFloat(item[2]);
+        const lng = parseFloat(item[3]);
+        if (pop > minPop && !Number.isNaN(lat) && !Number.isNaN(lng)) {
+          normalized.push([pop, item[1] || "", lat, lng, item[4] || "", item[5] || ""]);
+        }
+        continue;
+      }
+
+      const pop = parseInt(item.population != null ? item.population : item.pop, 10) || 0;
+      if (pop <= minPop) continue;
+
+      let lat = parseFloat(item.lat != null ? item.lat : item.latitude);
+      let lng = parseFloat(item.lng != null ? item.lng : (item.lon != null ? item.lon : item.longitude));
+      if ((Number.isNaN(lat) || Number.isNaN(lng)) && item.loc && Array.isArray(item.loc.coordinates)) {
+        lng = parseFloat(item.loc.coordinates[0]);
+        lat = parseFloat(item.loc.coordinates[1]);
+      }
+      if (Number.isNaN(lat) || Number.isNaN(lng)) continue;
+
+      const name = item.name || item.city || item.city_ascii || "";
+      const admin = item.adminCode || item.admin1 || item.admin_name || "";
+      const country = item.country || item.iso2 || "";
+      normalized.push([pop, name, lat, lng, admin, country]);
+    }
+
+    normalized.sort((a, b) => b[0] - a[0]);
+    return normalized;
+  }
+
+  async loadCitiesData() {
+    try {
+      const res = await fetch(this.CITIES_DATA_URL);
+      if (!res.ok) return;
+      const payload = await res.json();
+      const filtered = this.normalizeExternalCities(payload);
+      if (filtered.length > 0) {
+        this.citiesData = filtered;
+        this.drawCities();
+      }
+    } catch (e) {
+      // Ignore fetch failures if offline
+    }
   }
 
   drawCities() {
-    this.svg.querySelectorAll(".city-light").forEach((el) => el.remove());
+    const existingGroup = this.svg.querySelector("#city-lights");
+    if (existingGroup) existingGroup.remove();
     this.cities = [];
 
     const data = Array.isArray(this.citiesData) ? this.citiesData : [];
+    const group = this.createSvgEl("g", { id: "city-lights" });
+    const frag = document.createDocumentFragment();
+
     data.forEach((val, i) => {
       const coords = [parseFloat(val[2]), parseFloat(val[3])];
       if (Number.isNaN(coords[0]) || Number.isNaN(coords[1])) return;
 
+      const pop = parseInt(val[0], 10) || 0;
+      if (pop <= this.options.minCityPopulation) return;
+
       const xy = this.coordToXY(coords);
       const id = `city${i}`;
       const opacity = this.getCityOpacity(coords);
-      const radius = this.getCityRadius(parseInt(val[0], 10) || 0);
+      const radius = this.getCityRadius(pop);
 
-      this.svg.appendChild(this.createSvgEl("circle", {
-        cx: xy.x,
-        cy: xy.y,
+      const circleEl = this.createSvgEl("circle", {
+        cx: xy.x.toFixed(2),
+        cy: xy.y.toFixed(2),
         id,
         class: "city-light",
         r: radius,
         opacity: opacity * this.options.lightsOpacity,
         fill: this.options.lightsColor
-      }));
+      });
+      frag.appendChild(circleEl);
 
       this.cities.push({
         title: val[1],
         country: val[5],
         latlng: coords,
         xy,
-        population: parseInt(val[0], 10) || 0,
+        population: pop,
         id,
-        opacity
+        opacity,
+        el: circleEl
       });
     });
 
+    group.appendChild(frag);
+    this.svg.appendChild(group);
     this.shuffleElements();
   }
 
@@ -755,16 +775,16 @@ class DaylightMap {
   }
 
   redrawCities() {
-    this.cities.forEach((val, i) => {
-      const opacity = this.getCityOpacity(val.latlng);
-      if (val.opacity !== opacity) {
-        this.cities[i].opacity = opacity;
-        const el = this.svg.querySelector(`#${val.id}`);
-        if (el) {
-          el.setAttribute("opacity", this.options.lightsOpacity * opacity);
+    for (let i = 0; i < this.cities.length; i++) {
+      const city = this.cities[i];
+      const opacity = this.getCityOpacity(city.latlng);
+      if (city.opacity !== opacity) {
+        city.opacity = opacity;
+        if (city.el) {
+          city.el.setAttribute("opacity", this.options.lightsOpacity * opacity);
         }
       }
-    });
+    }
   }
 
   redrawPath() {
@@ -807,7 +827,7 @@ class DaylightMap {
 
     // Place equator and tropic/polar parallels above nightPath, below red 3-hour lines
     if (nightPath) {
-      let anchor = nightPath.nextSibling;
+      const anchor = nightPath.nextSibling;
       if (equator) {
         this.svg.insertBefore(equator, anchor);
       }
@@ -850,16 +870,8 @@ class DaylightMap {
       })
       .catch(() => {});
 
-    // Optional larger cities dataset if hosted alongside the page
-    fetch(this.CITIES_DATA_URL)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((cities) => {
-        if (Array.isArray(cities) && cities.length > 0) {
-          this.citiesData = cities;
-          this.drawCities();
-        }
-      })
-      .catch(() => {});
+    // Load all world cities over 50,000 population from external dataset
+    this.loadCitiesData();
 
     this.clockInterval = setInterval(() => {
       if (this.isAnimating) return;
@@ -888,7 +900,7 @@ function updateDateTime(date) {
     timeEl.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   if (dateEl) {
-    dateEl.textContent = d.toLocaleDateString([], { day: "2-digit", month: "short" });
+    dateEl.textContent = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
   }
 }
 
