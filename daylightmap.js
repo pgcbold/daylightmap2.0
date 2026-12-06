@@ -49,9 +49,9 @@ class DaylightMap {
     this.MAP_HEIGHT = window.innerHeight || document.documentElement.clientHeight || 600;
     this.updateScalars();
 
-    // Match CodePen data sources with reliable CDN / fallback
+    // Reliable CDN world topology + optional local/fallback cities
     this.WORLD_PATHS_URL = "https://cdn.jsdelivr.net/npm/world-atlas@1.1.4/world/50m.json";
-    this.CITIES_DATA_URL = "https://s3-us-west-2.amazonaws.com/s.cdpn.io/215059/cities-200000.json";
+    this.CITIES_DATA_URL = "./cities-200000.json";
     this.SVG_NS = "http://www.w3.org/2000/svg";
 
     this.svg = svg;
@@ -61,7 +61,7 @@ class DaylightMap {
     this.clockInterval = null;
     this.currDate = date || new Date();
     this.worldData = null;
-    this.citiesData = null;
+    this.citiesData = this.getBuiltInCitiesArray();
 
     window.addEventListener("resize", () => {
       const w = window.innerWidth || document.documentElement.clientWidth;
@@ -288,6 +288,7 @@ class DaylightMap {
     };
   }
 
+  // Smooth basis spline path string without requiring D3 v3
   buildSmoothPathString(points) {
     if (!points || points.length === 0) return "";
     if (points.length === 1) return ` L ${points[0].x.toFixed(2)},${points[0].y.toFixed(2)}`;
@@ -559,6 +560,7 @@ class DaylightMap {
       if (!ring || !ring.length) return "";
       let d = "";
       for (let i = 0; i < ring.length; i++) {
+        // Avoid horizontal wrap-around streaks across the antimeridian
         if (i > 0 && Math.abs(ring[i][0] - ring[i - 1][0]) > 180) {
           const [x, y] = coordsToXY(ring[i]);
           d += ` M ${x.toFixed(2)},${y.toFixed(2)}`;
@@ -642,7 +644,7 @@ class DaylightMap {
   }
 
   getBuiltInCitiesArray() {
-    return [
+    const list = [
       [8800000, "New York", 40.71, -74.01, "", "US"],
       [3900000, "Los Angeles", 34.05, -118.24, "", "US"],
       [2700000, "Chicago", 41.88, -87.63, "", "US"],
@@ -685,13 +687,14 @@ class DaylightMap {
       [5000000, "Melbourne", -37.81, 144.96, "", "AU"],
       [1600000, "Auckland", -36.85, 174.76, "", "NZ"]
     ];
+    return list;
   }
 
   drawCities() {
     this.svg.querySelectorAll(".city-light").forEach((el) => el.remove());
     this.cities = [];
 
-    const data = Array.isArray(this.citiesData) ? this.citiesData : this.getBuiltInCitiesArray();
+    const data = Array.isArray(this.citiesData) ? this.citiesData : [];
     data.forEach((val, i) => {
       const coords = [parseFloat(val[2]), parseFloat(val[3])];
       if (Number.isNaN(coords[0]) || Number.isNaN(coords[1])) return;
@@ -806,16 +809,6 @@ class DaylightMap {
     if (sun && landGroup) this.svg.insertBefore(sun, landGroup);
     if (sunWrap && landGroup) this.svg.insertBefore(sunWrap, landGroup);
 
-    // Keep city lights above nightPath and below 3-hour lines/labels
-    const firstHourEl = this.svg.querySelector(".three-hour-line, .three-hour-label-box, .three-hour-label");
-    this.svg.querySelectorAll(".city-light").forEach((cityEl) => {
-      if (firstHourEl) {
-        this.svg.insertBefore(cityEl, firstHourEl);
-      } else {
-        this.svg.appendChild(cityEl);
-      }
-    });
-
     this.svg.querySelectorAll(".three-hour-line, .three-hour-label-box, .three-hour-label").forEach((el) => {
       this.svg.appendChild(el);
     });
@@ -850,7 +843,7 @@ class DaylightMap {
       })
       .catch(() => {});
 
-    // Load CodePen cities dataset to match city arrangement
+    // Optional larger cities dataset if hosted alongside the page
     fetch(this.CITIES_DATA_URL)
       .then((res) => (res.ok ? res.json() : null))
       .then((cities) => {
@@ -935,4 +928,3 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 });
-```[cite: 1, 2]
