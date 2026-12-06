@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Washington",
+    "state": "DC",
+    "country": "US",
+    "lat": 38.9072,
+    "lng": -77.0369
+  },
+  {
+    "name": "New York",
+    "state": "NY",
+    "country": "US",
+    "lat": 40.7128,
+    "lng": -74.006
+  }
+]
